@@ -10,6 +10,11 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialCustomException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnknownException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.ui.screens.ProfileNameStore
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -63,9 +68,45 @@ fun mapFirebaseAuthError(error: Throwable, isEnglish: Boolean): String {
         "ERROR_NETWORK_REQUEST_FAILED" ->
             if (isEnglish) "Network error. Check your internet connection."
             else "خطأ في الاتصال بالإنترنت، تحقق من الشبكة وحاول مرة أخرى."
+        "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
+            if (isEnglish) "This email is already linked to another sign-in method."
+            else "هذا البريد الإلكتروني مسجّل بالفعل بطريقة دخول أخرى (مثل البريد وكلمة المرور)."
+        "ERROR_INVALID_USER_TOKEN", "ERROR_USER_TOKEN_EXPIRED" ->
+            if (isEnglish) "Session expired. Please sign in again."
+            else "انتهت صلاحية الجلسة، يرجى تسجيل الدخول مرة أخرى."
         else -> error.localizedMessage?.takeIf { it.isNotBlank() }
             ?: if (isEnglish) "Authentication failed. Please try again." else "تعذّرت عملية تسجيل الدخول، يرجى المحاولة مجدداً."
     }
+}
+
+private fun mapCredentialError(error: GetCredentialException): String {
+    val raw = error.errorMessage?.toString().orEmpty().ifBlank { error.localizedMessage.orEmpty() }
+    val lower = raw.lowercase()
+    return when {
+        "28444" in lower || "developer console" in lower || "developer_error" in lower || "10:" in lower ->
+            "إعدادات بصمة التوقيع (SHA-1) لهذا التطبيق غير مطابقة في Firebase Console (خطأ 28444)."
+        "network" in lower || "7:" in lower || "timeout" in lower ->
+            "تعذّر الاتصال بخدمات Google، تحقق من الإنترنت وحاول مجدداً."
+        error is GetCredentialProviderConfigurationException ->
+            "خدمات Google Play غير متوفرة أو غير محدّثة على هذا الهاتف."
+        error is NoCredentialException ->
+            "لم يتم العثور على حساب Google متاح للتسجيل، تأكد من وجود حساب Google على الهاتف."
+        "reauth" in lower || "16:" in lower ->
+            "تعذّرت مصادقة حساب Google، تأكد من تطابق بصمة SHA-1 في Firebase Console أو جرّب الدخول بالبريد وكلمة المرور."
+        raw.isNotBlank() ->
+            "فشل تسجيل الدخول بحساب Google: $raw"
+        else ->
+            "فشل تسجيل الدخول بحساب Google (${error.type})."
+    }
+}
+
+private fun isConfigFailureDisguisedAsCancel(error: GetCredentialCancellationException): Boolean {
+    val raw = (error.errorMessage?.toString().orEmpty() + " " + error.localizedMessage.orEmpty()).lowercase()
+    if (raw.isBlank()) return false
+    return listOf(
+        "28444", "developer", "10:", "sha", "signature", "reauth",
+        "16:", "client", "oauth", "network", "7:", "misconfig", "unregistered"
+    ).any { it in raw }
 }
 
 suspend fun signInWithEmail(
@@ -249,11 +290,12 @@ fun onGoogleSignInClicked(
         return
     }
     val clientId = try {
-        context.getString(R.string.default_web_client_id)
+        activity.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
         onAuthError("إعدادات تسجيل الدخول بحساب جوجل غير متوفرة حالياً")
         return
     }
+    val activeCredManager = CredentialManager.create(activity)
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
@@ -261,19 +303,32 @@ fun onGoogleSignInClicked(
 
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
+            val cred = activeCredManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("نوع بيانات الاعتماد غير مدعوم")
+                onAuthError("نوع بيانات الاعتماد غير مدعوم (${cred.type})")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: type=${e.type} msg=${e.errorMessage ?: e.message}", e)
+            if (isConfigFailureDisguisedAsCancel(e)) {
+                onAuthError(mapCredentialError(e))
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: GetCredentialCustomException) {
+            Log.e("Auth", "Google Sign-In custom error: type=${e.type} msg=${e.errorMessage}", e)
+            onAuthError(mapCredentialError(e))
+        } catch (e: GetCredentialUnknownException) {
+            Log.e("Auth", "Google Sign-In unknown error: type=${e.type} msg=${e.errorMessage}", e)
+            onAuthError(mapCredentialError(e))
+        } catch (e: GetCredentialException) {
+            Log.e("Auth", "Google Sign-In credential error: type=${e.type} msg=${e.errorMessage}", e)
+            onAuthError(mapCredentialError(e))
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(mapFirebaseAuthError(e, isEnglish = false))
