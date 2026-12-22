@@ -1,0 +1,451 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Synced prayer calculation, voice, overlay, and appearance preferences for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional display name shown in settings."
+        },
+        "cityName": {
+          "type": "string",
+          "description": "Selected city label in Arabic."
+        },
+        "latitude": {
+          "type": "number",
+          "description": "Latitude in decimal degrees."
+        },
+        "longitude": {
+          "type": "number",
+          "description": "Longitude in decimal degrees."
+        },
+        "calculationMethod": {
+          "type": "string",
+          "enum": ["EGYPT", "UMM_AL_QURA", "MWL", "ISNA", "KARACHI", "DUBAI", "KUWAIT"],
+          "description": "Astronomical prayer time calculation method."
+        },
+        "asrMadhab": {
+          "type": "string",
+          "enum": ["SHAFI", "HANAFI"],
+          "description": "Jurisprudential method for Asr shadow length."
+        },
+        "muezzinId": {
+          "type": "string",
+          "description": "Selected Adhan muezzin identifier."
+        },
+        "adhkarReciterId": {
+          "type": "string",
+          "description": "Selected Adhkar reciter identifier."
+        },
+        "overlayEnabled": {
+          "type": "boolean",
+          "description": "Whether floating Adhan overlay over other apps is enabled."
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["SYSTEM", "LIGHT", "DARK"],
+          "description": "App appearance mode."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "cityName",
+        "latitude",
+        "longitude",
+        "calculationMethod",
+        "asrMadhab",
+        "muezzinId",
+        "adhkarReciterId",
+        "overlayEnabled",
+        "themeMode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrayerLog": {
+      "title": "PrayerLog",
+      "description": "Daily completion checklist for obligatory prayers and morning/evening adhkar.",
+      "type": "object",
+      "properties": {
+        "dateKey": {
+          "type": "string",
+          "description": "ISO date key YYYY-MM-DD matching the document ID."
+        },
+        "fajrDone": {
+          "type": "boolean",
+          "description": "Whether Fajr prayer was marked complete."
+        },
+        "dhuhrDone": {
+          "type": "boolean",
+          "description": "Whether Dhuhr prayer was marked complete."
+        },
+        "asrDone": {
+          "type": "boolean",
+          "description": "Whether Asr prayer was marked complete."
+        },
+        "maghribDone": {
+          "type": "boolean",
+          "description": "Whether Maghrib prayer was marked complete."
+        },
+        "ishaDone": {
+          "type": "boolean",
+          "description": "Whether Isha prayer was marked complete."
+        },
+        "morningAdhkarDone": {
+          "type": "boolean",
+          "description": "Whether Morning Adhkar was completed."
+        },
+        "eveningAdhkarDone": {
+          "type": "boolean",
+          "description": "Whether Evening Adhkar was completed."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "dateKey",
+        "fajrDone",
+        "dhuhrDone",
+        "asrDone",
+        "maghribDone",
+        "ishaDone",
+        "morningAdhkarDone",
+        "eveningAdhkarDone",
+        "updatedAt"
+      ]
+    },
+    "SupportThread": {
+      "title": "SupportThread",
+      "description": "Per-user Contact Us support conversation summary visible only to that user and the verified app owner.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching threadId."
+        },
+        "userName": {
+          "type": "string",
+          "description": "Sender display name."
+        },
+        "userEmail": {
+          "type": "string",
+          "description": "Sender email address."
+        },
+        "lastMessage": {
+          "type": "string",
+          "description": "Latest message preview text."
+        },
+        "lastMediaKind": {
+          "type": "string",
+          "enum": ["NONE", "IMAGE", "VIDEO"],
+          "description": "Attachment kind on latest message."
+        },
+        "lastSenderRole": {
+          "type": "string",
+          "enum": ["USER", "ADMIN"],
+          "description": "Whether the latest message came from the user or owner admin."
+        },
+        "hasUnreadForAdmin": {
+          "type": "boolean",
+          "description": "Unread indicator for the owner admin inbox."
+        },
+        "hasUnreadForUser": {
+          "type": "boolean",
+          "description": "Unread reply indicator for the user."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "userEmail",
+        "lastMessage",
+        "lastMediaKind",
+        "lastSenderRole",
+        "hasUnreadForAdmin",
+        "hasUnreadForUser",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Individual message inside a user support thread with optional compressed photo preview or video metadata.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the sender."
+        },
+        "senderRole": {
+          "type": "string",
+          "enum": ["USER", "ADMIN"],
+          "description": "Role of the message sender."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body text."
+        },
+        "mediaKind": {
+          "type": "string",
+          "enum": ["NONE", "IMAGE", "VIDEO"],
+          "description": "Optional attachment kind."
+        },
+        "mediaPreviewBase64": {
+          "type": "string",
+          "description": "Optional small compressed JPEG thumbnail (base64) for cross-device photo display."
+        },
+        "mediaFileName": {
+          "type": "string",
+          "description": "Optional display filename for video or photo attachment."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "senderId",
+        "senderRole",
+        "text",
+        "mediaKind",
+        "createdAt"
+      ]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Co-admin account added by the primary owner with verified Google email and contact phone number.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Normalized lowercase Google email address matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Admin display name."
+        },
+        "phone": {
+          "type": "string",
+          "description": "Contact phone number (digits, optional leading +, spaces/dashes)."
+        },
+        "addedByUid": {
+          "type": "string",
+          "description": "Primary owner Firebase Auth UID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "phone",
+        "addedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRequest": {
+      "title": "AdminRequest",
+      "description": "Pending admin access request submitted by a verified Google user with full name and phone number, awaiting approval strictly by the primary owner.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Requester Firebase Auth UID matching document ID."
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified lowercase Google email address."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Mandatory full name submitted by the requester."
+        },
+        "phone": {
+          "type": "string",
+          "description": "Mandatory E.164/contact phone number submitted by the requester."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "APPROVED", "REJECTED"],
+          "description": "Approval workflow state controlled exclusively by the primary owner."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "phone",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ForumPost": {
+      "title": "ForumPost",
+      "description": "Public read-only announcement or forum post published exclusively by verified admins (text, photo preview, or video).",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "description": "Admin Firebase Auth UID."
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Public admin display label (e.g., إدارة صلاتي)."
+        },
+        "text": {
+          "type": "string",
+          "description": "Post text content."
+        },
+        "mediaKind": {
+          "type": "string",
+          "enum": ["NONE", "IMAGE", "VIDEO"],
+          "description": "Attached media type."
+        },
+        "mediaPreviewBase64": {
+          "type": "string",
+          "description": "Optional compressed JPEG photo thumbnail (base64) for cross-device display."
+        },
+        "mediaFileName": {
+          "type": "string",
+          "description": "Optional video/image filename."
+        },
+        "videoUrl": {
+          "type": "string",
+          "description": "Optional HTTPS link to a video."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "authorId",
+        "authorName",
+        "text",
+        "mediaKind",
+        "createdAt"
+      ]
+    },
+    "ServerConfig": {
+      "title": "ServerConfig",
+      "description": "Live server control flags and broadcast banner controlled by verified admins from Salati Admin Inbox.",
+      "type": "object",
+      "properties": {
+        "isMaintenanceMode": {
+          "type": "boolean",
+          "description": "When true, displays a maintenance notice banner in the main app."
+        },
+        "maintenanceMessage": {
+          "type": "string",
+          "description": "Custom maintenance notice message shown to users."
+        },
+        "forumEnabled": {
+          "type": "boolean",
+          "description": "Remotely enables or pauses the Forum feature in the main app."
+        },
+        "supportEnabled": {
+          "type": "boolean",
+          "description": "Remotely enables or pauses Contact Support messaging."
+        },
+        "broadcastMessage": {
+          "type": "string",
+          "description": "Live announcement banner pushed immediately to the main app home screen."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Admin Firebase Auth UID."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "isMaintenanceMode",
+        "maintenanceMessage",
+        "forumEnabled",
+        "supportEnabled",
+        "broadcastMessage",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Per-user synced settings document owned strictly by userId."
+    },
+    "/users/{userId}/prayerLogs/{dateKey}": {
+      "schema": { "$ref": "#/entities/PrayerLog" },
+      "description": "Daily prayer and adhkar completion records scoped under the owner userId."
+    },
+    "/supportThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/SupportThread" },
+      "description": "Support inbox thread summary; readable/writable only by owning user or verified owner admin."
+    },
+    "/supportThreads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Messages in a support thread; users post USER role only, verified admin posts ADMIN role."
+    },
+    "/admins/{adminEmail}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Co-admin allowlist managed exclusively by the primary owner; grants access to support inbox."
+    },
+    "/adminRequests/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRequest" },
+      "description": "Waitlist requests for admin access; users write own PENDING request, only primary owner lists/approves/rejects."
+    },
+    "/forumPosts/{postId}": {
+      "schema": { "$ref": "#/entities/ForumPost" },
+      "description": "Public read-only Forum feed published exclusively by verified admins."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/ServerConfig" },
+      "description": "Singleton live server status & controls document (serverStatus); public get, admin-only write."
+    }
+  }
+}

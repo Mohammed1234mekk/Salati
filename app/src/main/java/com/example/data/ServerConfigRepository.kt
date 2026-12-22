@@ -1,0 +1,125 @@
+package com.example.data
+
+import android.content.Context
+import androidx.annotation.Keep
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+@Keep
+@IgnoreExtraProperties
+data class ServerConfigDoc(
+    val isMaintenanceMode: Boolean = false,
+    val maintenanceMessage: String = "",
+    val forumEnabled: Boolean = true,
+    val supportEnabled: Boolean = true,
+    val broadcastMessage: String = "",
+    val updatedByUid: String = "",
+    val updatedAt: Timestamp? = null
+)
+
+/**
+ * Live real-time cloud server configuration repository backed by Firestore
+ * document /appConfig/serverStatus. Publicly readable by Salati; writable
+ * strictly by verified admins from Salati Admin Inbox.
+ */
+class ServerConfigRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun configRef() = db.collection(COLLECTION_NAME).document(DOC_ID)
+
+    fun observeConfig(): Flow<ServerConfigDoc> = flow {
+        val path = "$COLLECTION_NAME/$DOC_ID"
+        emitAll(
+            configRef()
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObject(ServerConfigDoc::class.java) ?: ServerConfigDoc()
+                }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    val toLog = fsError ?: (error as? Exception)
+                    if (toLog != null) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun updateConfig(
+        isMaintenanceMode: Boolean,
+        maintenanceMessage: String,
+        forumEnabled: Boolean,
+        supportEnabled: Boolean,
+        broadcastMessage: String
+    ): Result<Unit> {
+        val path = "$COLLECTION_NAME/$DOC_ID"
+        return try {
+            val user = auth.currentUser
+                ?: throw IllegalStateException("تسجيل دخول المشرف مطلوب للتحكم في السيرفر")
+
+            val payload = mapOf(
+                "isMaintenanceMode" to isMaintenanceMode,
+                "maintenanceMessage" to maintenanceMessage.trim().take(400),
+                "forumEnabled" to forumEnabled,
+                "supportEnabled" to supportEnabled,
+                "broadcastMessage" to broadcastMessage.trim().take(400),
+                "updatedByUid" to user.uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            configRef().set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Measures real round-trip latency (milliseconds) to the live Cloud Firestore server.
+     */
+    suspend fun pingServerMillis(): Result<Long> {
+        return try {
+            val start = System.currentTimeMillis()
+            configRef().get(Source.SERVER).await()
+            Result.success((System.currentTimeMillis() - start).coerceAtLeast(1L))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        const val COLLECTION_NAME = "appConfig"
+        const val DOC_ID = "serverStatus"
+    }
+}

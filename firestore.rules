@@ -1,0 +1,551 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Primary app owner with exclusive rights to manage co-admins
+    function isPrimaryOwner() {
+      return isSignedIn() && (
+        request.auth.token.owner == true || (
+          request.auth.token.email_verified == true &&
+          request.auth.token.email == 'mohammedemad14112012@gmail.com'
+        )
+      );
+    }
+
+    // Helper checking that an email-listed co-admin has not been suspended by the owner
+    function isActiveListedAdmin() {
+      let emailKey = request.auth.token.email.lower();
+      let path = /databases/$(database)/documents/admins/$(emailKey);
+      return exists(path) && get(path).data.get('suspended', false) != true;
+    }
+
+    // Verified primary owner, server-issued admin custom claim, or active (non-suspended) co-admin
+    function isAdmin() {
+      return isPrimaryOwner() || (
+        isSignedIn() && (
+          request.auth.token.admin == true ||
+          request.auth.token.role == 'admin' || (
+            request.auth.token.email_verified == true &&
+            request.auth.token.email is string &&
+            isActiveListedAdmin()
+          )
+        )
+      );
+    }
+
+    function isValidEmailKey(email) {
+      return email is string &&
+        email.size() >= 5 && email.size() <= 160 &&
+        email == email.lower() &&
+        email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isValidPhone(phone) {
+      return phone is string &&
+        phone.size() >= 7 && phone.size() <= 24 &&
+        phone.matches('^\\+?[0-9\\s\\-]{7,24}$');
+    }
+
+    function isOptionalPhone(phone) {
+      return phone is string && (phone == '' || isValidPhone(phone));
+    }
+
+    function isOptionalPhotoUrl(data) {
+      return !('photoUrl' in data) ||
+        (data.photoUrl is string && data.photoUrl.size() <= 500 &&
+          (data.photoUrl == '' || data.photoUrl.matches('^https://.+')));
+    }
+
+    function isValidAdminMember(data, adminEmail) {
+      return isValidEmailKey(adminEmail) &&
+        data.email is string && data.email == adminEmail &&
+        data.email != 'mohammedemad14112012@gmail.com' &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        isOptionalPhone(data.phone) &&
+        isOptionalPhotoUrl(data) &&
+        (!('suspended' in data) || data.suspended is bool) &&
+        data.addedByUid is string && data.addedByUid == request.auth.uid &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminRequest(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.email is string && isValidEmailKey(data.email) &&
+        data.email != 'mohammedemad14112012@gmail.com' &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        isOptionalPhone(data.phone) &&
+        isOptionalPhotoUrl(data) &&
+        data.status is string && data.status in ['PENDING', 'APPROVED', 'REJECTED', 'SUSPENDED'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserDirectory(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.displayName is string && data.displayName.size() <= 100 &&
+        data.email is string && data.email.size() <= 160 &&
+        isOptionalPhone(data.phone) &&
+        isOptionalPhotoUrl(data) &&
+        data.firstSignInAt is timestamp && data.firstSignInAt <= request.time &&
+        data.lastSignInAt is timestamp && data.lastSignInAt <= request.time &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPresence(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.state is string && data.state in ['online', 'offline'] &&
+        data.connected is bool &&
+        data.signedIn is bool &&
+        data.displayName is string && data.displayName.size() <= 100 &&
+        data.email is string && data.email.size() <= 160 &&
+        isOptionalPhone(data.phone) &&
+        isOptionalPhotoUrl(data) &&
+        (!('onlineSince' in data) || (data.onlineSince is timestamp && data.onlineSince <= request.time)) &&
+        (!('offlineSince' in data) || (data.offlineSince is timestamp && data.offlineSince <= request.time)) &&
+        (!('lastSeenAt' in data) || (data.lastSeenAt is timestamp && data.lastSeenAt <= request.time)) &&
+        (!('lastActiveAt' in data) || (data.lastActiveAt is timestamp && data.lastActiveAt <= request.time)) &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidForumPost(data) {
+      return data.authorId is string && data.authorId == request.auth.uid &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.text is string && data.text.size() <= 2000 &&
+        data.mediaKind is string && data.mediaKind in ['NONE', 'IMAGE', 'VIDEO'] &&
+        (!('mediaPreviewBase64' in data) || (data.mediaPreviewBase64 is string && data.mediaPreviewBase64.size() <= 260000)) &&
+        (!('mediaFileName' in data) || (data.mediaFileName is string && data.mediaFileName.size() <= 120)) &&
+        (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 500 && data.videoUrl.matches('^https://.+\\..+$'))) &&
+        (data.text.size() > 0 || data.mediaKind != 'NONE' || ('videoUrl' in data && data.videoUrl.size() > 0)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidServerConfig(data) {
+      return data.isMaintenanceMode is bool &&
+        data.maintenanceMessage is string && data.maintenanceMessage.size() <= 400 &&
+        data.forumEnabled is bool &&
+        data.supportEnabled is bool &&
+        data.broadcastMessage is string && data.broadcastMessage.size() <= 400 &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidVerifiedAdminBadge(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.role is string && data.role in ['OWNER', 'ADMIN'] &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100)) &&
+        data.cityName is string && data.cityName.size() >= 1 && data.cityName.size() <= 100 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.calculationMethod is string &&
+        data.calculationMethod in ['EGYPT', 'UMM_AL_QURA', 'MWL', 'ISNA', 'KARACHI', 'DUBAI', 'KUWAIT'] &&
+        data.asrMadhab is string && data.asrMadhab in ['SHAFI', 'HANAFI'] &&
+        data.muezzinId is string && data.muezzinId.size() >= 1 && data.muezzinId.size() <= 60 &&
+        data.adhkarReciterId is string && data.adhkarReciterId.size() >= 1 && data.adhkarReciterId.size() <= 60 &&
+        data.overlayEnabled is bool &&
+        data.themeMode is string && data.themeMode in ['SYSTEM', 'LIGHT', 'DARK'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPrayerLog(data, dateKey) {
+      return data.dateKey is string && data.dateKey == dateKey &&
+        data.fajrDone is bool &&
+        data.dhuhrDone is bool &&
+        data.asrDone is bool &&
+        data.maghribDone is bool &&
+        data.ishaDone is bool &&
+        data.morningAdhkarDone is bool &&
+        data.eveningAdhkarDone is bool &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSupportThread(data, threadId) {
+      return data.userId is string && data.userId == threadId &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        data.userEmail is string && data.userEmail.size() <= 160 &&
+        data.lastMessage is string && data.lastMessage.size() <= 500 &&
+        data.lastMediaKind is string && data.lastMediaKind in ['NONE', 'IMAGE', 'VIDEO'] &&
+        data.lastSenderRole is string && data.lastSenderRole in ['USER', 'ADMIN'] &&
+        data.hasUnreadForAdmin is bool &&
+        data.hasUnreadForUser is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSupportMessage(data) {
+      return data.senderId is string && data.senderId == request.auth.uid &&
+        data.senderRole is string && data.senderRole in ['USER', 'ADMIN'] &&
+        data.text is string && data.text.size() <= 1000 &&
+        data.mediaKind is string && data.mediaKind in ['NONE', 'IMAGE', 'VIDEO'] &&
+        (!('mediaPreviewBase64' in data) || (data.mediaPreviewBase64 is string && data.mediaPreviewBase64.size() <= 260000)) &&
+        (!('mediaFileName' in data) || (data.mediaFileName is string && data.mediaFileName.size() <= 120)) &&
+        (data.text.size() > 0 || data.mediaKind != 'NONE') &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'cityName', 'latitude', 'longitude',
+          'calculationMethod', 'asrMadhab', 'muezzinId',
+          'adhkarReciterId', 'overlayEnabled', 'themeMode',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'displayName', 'cityName', 'latitude', 'longitude',
+          'calculationMethod', 'asrMadhab', 'muezzinId',
+          'adhkarReciterId', 'overlayEnabled', 'themeMode',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserSettings(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserSettings(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'cityName', 'latitude', 'longitude',
+          'calculationMethod', 'asrMadhab', 'muezzinId',
+          'adhkarReciterId', 'overlayEnabled', 'themeMode',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /prayerLogs/{dateKey} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidDateKey(dateKey);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidDateKey(dateKey) &&
+          incoming().keys().hasAll([
+            'dateKey', 'fajrDone', 'dhuhrDone', 'asrDone',
+            'maghribDone', 'ishaDone', 'morningAdhkarDone',
+            'eveningAdhkarDone', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'dateKey', 'fajrDone', 'dhuhrDone', 'asrDone',
+            'maghribDone', 'ishaDone', 'morningAdhkarDone',
+            'eveningAdhkarDone', 'updatedAt'
+          ]) &&
+          isValidPrayerLog(incoming(), dateKey);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidDateKey(dateKey) &&
+          isValidPrayerLog(incoming(), dateKey) &&
+          incoming().dateKey == existing().dateKey &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fajrDone', 'dhuhrDone', 'asrDone',
+            'maghribDone', 'ishaDone', 'morningAdhkarDone',
+            'eveningAdhkarDone', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidDateKey(dateKey);
+      }
+    }
+
+    match /supportThreads/{threadId} {
+      allow get: if isValidId(threadId) && (isOwner(threadId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isOwner(threadId) &&
+        isValidId(threadId) &&
+        incoming().keys().hasAll([
+          'userId', 'userName', 'userEmail', 'lastMessage', 'lastMediaKind',
+          'lastSenderRole', 'hasUnreadForAdmin', 'hasUnreadForUser',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'userName', 'userEmail', 'lastMessage', 'lastMediaKind',
+          'lastSenderRole', 'hasUnreadForAdmin', 'hasUnreadForUser',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidSupportThread(incoming(), threadId) &&
+        incoming().lastSenderRole == 'USER';
+
+      allow update: if isValidId(threadId) &&
+        isValidSupportThread(incoming(), threadId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            isOwner(threadId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'userName', 'userEmail', 'lastMessage', 'lastMediaKind',
+              'lastSenderRole', 'hasUnreadForAdmin', 'hasUnreadForUser', 'updatedAt'
+            ]) &&
+            (
+              // User sends a new message
+              (incoming().lastSenderRole == 'USER' && incoming().hasUnreadForAdmin == true) ||
+              // User marks admin replies as read without altering message metadata
+              (
+                incoming().hasUnreadForUser == false &&
+                incoming().lastMessage == existing().lastMessage &&
+                incoming().lastMediaKind == existing().lastMediaKind &&
+                incoming().lastSenderRole == existing().lastSenderRole &&
+                incoming().hasUnreadForAdmin == existing().hasUnreadForAdmin
+              )
+            )
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessage', 'lastMediaKind', 'lastSenderRole',
+              'hasUnreadForAdmin', 'hasUnreadForUser', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(threadId);
+
+      match /messages/{messageId} {
+        allow get, list: if isValidId(threadId) && (isOwner(threadId) || isAdmin());
+
+        allow create: if isValidId(threadId) && isValidId(messageId) &&
+          incoming().keys().hasAll(['senderId', 'senderRole', 'text', 'mediaKind', 'createdAt']) &&
+          incoming().keys().hasOnly([
+            'senderId', 'senderRole', 'text', 'mediaKind',
+            'mediaPreviewBase64', 'mediaFileName', 'createdAt'
+          ]) &&
+          isValidSupportMessage(incoming()) &&
+          (
+            (isOwner(threadId) && incoming().senderRole == 'USER') ||
+            (isAdmin() && incoming().senderRole == 'ADMIN')
+          );
+
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(threadId) && isValidId(messageId);
+      }
+    }
+
+    match /admins/{adminEmail} {
+      allow get: if isValidEmailKey(adminEmail) && (
+        isPrimaryOwner() || (
+          isSignedIn() &&
+          request.auth.token.email_verified == true &&
+          request.auth.token.email is string &&
+          request.auth.token.email.lower() == adminEmail
+        )
+      );
+      allow list: if isPrimaryOwner();
+
+      allow create: if isPrimaryOwner() &&
+        isValidEmailKey(adminEmail) &&
+        incoming().keys().hasAll(['email', 'displayName', 'phone', 'addedByUid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['email', 'displayName', 'phone', 'photoUrl', 'suspended', 'addedByUid', 'createdAt', 'updatedAt']) &&
+        isValidAdminMember(incoming(), adminEmail);
+
+      allow update: if isPrimaryOwner() &&
+        isValidEmailKey(adminEmail) &&
+        isValidAdminMember(incoming(), adminEmail) &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'photoUrl', 'suspended', 'updatedAt']);
+
+      allow delete: if isPrimaryOwner() && isValidEmailKey(adminEmail);
+    }
+
+    // Admin access waitlist requests: verified users submit their own request (auto-PENDING),
+    // strictly only the primary owner can list, approve, reject, or suspend requests.
+    match /adminRequests/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isPrimaryOwner());
+      allow list: if isPrimaryOwner();
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        incoming().keys().hasAll(['userId', 'email', 'displayName', 'phone', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'email', 'displayName', 'phone', 'photoUrl', 'status', 'createdAt', 'updatedAt']) &&
+        isValidAdminRequest(incoming(), userId) &&
+        incoming().email == request.auth.token.email.lower() &&
+        incoming().status == 'PENDING';
+
+      allow update: if isValidId(userId) &&
+        isValidAdminRequest(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            isPrimaryOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            isOwner(userId) &&
+            request.auth.token.email_verified == true &&
+            existing().status != 'SUSPENDED' &&
+            incoming().status == 'PENDING' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'photoUrl', 'status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && (isPrimaryOwner() || isOwner(userId));
+    }
+
+    // Original User App account directory: readable/listable STRICTLY by Primary Owner only.
+    match /userDirectory/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isPrimaryOwner());
+      allow list: if isPrimaryOwner();
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'displayName', 'email', 'phone',
+          'firstSignInAt', 'lastSignInAt', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'displayName', 'email', 'phone', 'photoUrl',
+          'firstSignInAt', 'lastSignInAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserDirectory(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserDirectory(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().firstSignInAt == existing().firstSignInAt &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'phone', 'photoUrl', 'lastSignInAt', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // Original User App live presence: readable/listable STRICTLY by Primary Owner only.
+    match /userPresence/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isPrimaryOwner());
+      allow list: if isPrimaryOwner();
+
+      allow create, update: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'state', 'connected', 'signedIn',
+          'displayName', 'email', 'phone', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'state', 'connected', 'signedIn',
+          'displayName', 'email', 'phone', 'photoUrl',
+          'onlineSince', 'offlineSince', 'lastSeenAt', 'lastActiveAt', 'updatedAt'
+        ]) &&
+        isValidPresence(incoming(), userId);
+
+      allow delete: if false;
+    }
+
+    // Admin App live presence: readable/listable STRICTLY by Primary Owner only.
+    match /adminPresence/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isPrimaryOwner());
+      allow list: if isPrimaryOwner();
+
+      allow create, update: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'state', 'connected', 'signedIn',
+          'displayName', 'email', 'phone', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'state', 'connected', 'signedIn',
+          'displayName', 'email', 'phone', 'photoUrl',
+          'onlineSince', 'offlineSince', 'lastSeenAt', 'lastActiveAt', 'updatedAt'
+        ]) &&
+        isValidPresence(incoming(), userId);
+
+      allow delete: if false;
+    }
+
+    // Forum posts: readable by all app users, writable/deletable strictly by verified admins
+    match /forumPosts/{postId} {
+      allow get, list: if true;
+
+      allow create: if isAdmin() &&
+        isValidId(postId) &&
+        incoming().keys().hasAll(['authorId', 'authorName', 'text', 'mediaKind', 'createdAt']) &&
+        incoming().keys().hasOnly([
+          'authorId', 'authorName', 'text', 'mediaKind',
+          'mediaPreviewBase64', 'mediaFileName', 'videoUrl', 'createdAt'
+        ]) &&
+        isValidForumPost(incoming());
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(postId);
+    }
+
+    // Live server control configuration managed strictly by verified admins
+    match /appConfig/{configId} {
+      allow get: if configId == 'serverStatus';
+      allow list: if false;
+
+      allow create, update: if isAdmin() &&
+        configId == 'serverStatus' &&
+        incoming().keys().hasAll([
+          'isMaintenanceMode', 'maintenanceMessage', 'forumEnabled',
+          'supportEnabled', 'broadcastMessage', 'updatedByUid', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'isMaintenanceMode', 'maintenanceMessage', 'forumEnabled',
+          'supportEnabled', 'broadcastMessage', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isValidServerConfig(incoming());
+
+      allow delete: if false;
+    }
+
+    // Privacy-safe public verified-admin badge registry (no email or phone stored).
+    // Readable by the User App in real time; writable/removable STRICTLY by Primary Owner only.
+    match /verifiedAdmins/{userId} {
+      allow get, list: if true;
+
+      allow create, update: if isPrimaryOwner() &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'role', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'role', 'updatedAt']) &&
+        isValidVerifiedAdminBadge(incoming(), userId);
+
+      allow delete: if isPrimaryOwner() && isValidId(userId);
+    }
+  }
+}

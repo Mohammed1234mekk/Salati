@@ -1,0 +1,65 @@
+<resources>
+    <string name="app_name">صلاتي</string>
+    <string name="admin_app_name">إدارة صلاتي</string>
+    <string name="app_subtitle">أذان · سبحة · أذكار · سكينة</string>
+
+    <!-- Navigation -->
+    <string name="nav_prayers">الصلاة</string>
+    <string name="nav_adhkar">الأذكار</string>
+    <string name="nav_sebha">السبحة</string>
+    <string name="nav_qibla">القبلة</string>
+    <string name="nav_settings">الإعدادات</string>
+
+    <!-- Prayer Names -->
+    <string name="prayer_fajr">الفجر</string>
+    <string name="prayer_sunrise">الشروق</string>
+    <string name="prayer_dhuhr">الظهر</string>
+    <string name="prayer_asr">العصر</string>
+    <string name="prayer_maghrib">المغرب</string>
+    <string name="prayer_isha">العشاء</string>
+
+    <!-- Actions & Labels -->
+    <string name="next_prayer">الصلاة القادمة</string>
+    <string name="remaining_time">متبقي</string>
+    <string name="test_adhan">تجربة الأذان</string>
+    <string name="stop_adhan">إيقاف الأذان</string>
+    <string name="silence_adhan">كتم</string>
+    <string name="adhan_channel_name">تنبيهات الأذان</string>
+    <string name="adhan_channel_desc">إشعارات وتنبيهات مواقيت الصلاة والأذان بدقة عالية</string>
+    <string name="adhan_now_title">حان الآن موعد الصلاة</string>
+    <string name="overlay_permission_title">الظهور فوق التطبيقات</string>
+    <string name="overlay_permission_desc">عرض نافذة الأذان الأنيقة فوق التطبيقات الأخرى عند دخول وقت الصلاة</string>
+    <string name="exact_alarm_title">التنبيهات الدقيقة</string>
+    <string name="exact_alarm_desc">ضمان انطلاق الأذان في الثانية المحددة حتى في وضع توفير البطارية</string>
+    <string name="notifications_title">إشعارات الصلاة</string>
+    <string name="notifications_desc">السماح بإظهار إشعارات مواقيت الصلاة والأذكار</string>
+    <string name="google_sign_in">تسجيل الدخول بحساب جوجل</string>
+    <string name="google_sign_out">تسجيل الخروج</string>
+    <string name="optional_signin_desc">احفظ إعداداتك وسجل صلواتك عبر السحابة</string>
+    <string name="status_enabled">مفعّل</string>
+    <string name="status_disabled">غير مفعّل</string>
+    <string name="grant_permission">تفعيل الآن</string>
+    <string name="replay_intro">إعادة عرض أنيميشن البداية</string>
+
+    <!-- Adhkar -->
+    <string name="adhkar_morning">أذكار الصباح</string>
+    <string name="adhkar_evening">أذكار المساء</string>
+    <string name="adhkar_after_prayer">أذكار بعد الصلاة</string>
+    <string name="adhkar_sleep">أذكار النوم</string>
+    <string name="adhkar_completed">اكتملت الأذكار</string>
+    <string name="reset_counter">إعادة</string>
+
+    <!-- Qibla -->
+    <string name="qibla_title">اتجاه القبلة</string>
+    <string name="qibla_aligned">أنت الآن باتجاه القبلة المشرفة</string>
+    <string name="qibla_turn_prompt">وجّه هاتفك حتى يصطف السهم مع علامة الكعبة</string>
+    <string name="cd_app_logo">شعار تطبيق صلاتي</string>
+    <string name="cd_mosque_hero">صورة المسجد عند الفجر</string>
+    <string name="cd_morning_art">لوحة أذكار الصباح</string>
+    <string name="cd_evening_art">لوحة أذكار المساء</string>
+    <string name="cd_play">تشغيل الصوت</string>
+    <string name="cd_pause">إيقاف مؤقت</string>
+    <string name="cd_stop">إيقاف</string>
+    <string name="cd_refresh_location">تحديث الموقع</string>
+    <string name="cd_back">رجوع</string>
+</resources>

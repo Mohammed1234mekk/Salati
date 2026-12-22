@@ -1,0 +1,6 @@
+{
+  "name": "صلاتي",
+  "description": "تطبيق للأذان وتنبيهات الصلاة بدقة عالية، وأذكار الصباح والمساء بأصوات متعددة منها مشاري راشد، مع دعم الظهور فوق التطبيقات وتسجيل دخول اختياري بحساب جوجل.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

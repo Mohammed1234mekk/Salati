@@ -1,0 +1,197 @@
+package com.example.ui.overlay
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.LocalPreferencesStore
+import com.example.domain.model.AppLanguage
+import com.example.domain.model.AudioCatalog
+import com.example.domain.model.PrayerType
+import com.example.domain.model.UserPreferences
+import com.example.service.AdhanForegroundService
+import com.example.service.AlarmScheduler
+import com.example.ui.i18n.displayName
+import com.example.ui.i18n.tr
+import com.example.ui.theme.AmiriFontFamily
+import com.example.ui.theme.DeepMosqueEmerald
+import com.example.ui.theme.NightSkyDeep
+import com.example.ui.theme.SalatiTheme
+import com.example.ui.theme.SoftCream
+import com.example.ui.theme.WarmGoldGlow
+
+class AdhanAlertActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val prayerName = intent.getStringExtra(AlarmScheduler.EXTRA_PRAYER_TYPE)
+        val prayerType = enumValues<PrayerType>().firstOrNull { it.name == prayerName }
+            ?: PrayerType.FAJR
+        val muezzinId = intent.getStringExtra(AlarmScheduler.EXTRA_MUEZZIN_ID) ?: "alafasy"
+        val voice = AudioCatalog.findMuezzin(muezzinId)
+
+        setContent {
+            val prefs by androidx.compose.runtime.remember {
+                LocalPreferencesStore(applicationContext).preferencesFlow
+            }.collectAsStateWithLifecycle(initialValue = UserPreferences())
+            val lang = prefs.appLanguage
+            SalatiTheme(darkTheme = true, appLanguage = lang) {
+                val pulse = rememberInfiniteTransition(label = "adhanPulse")
+                val scale by pulse.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 1.25f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1600, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "pulseScale"
+                )
+                val ringAlpha by pulse.animateFloat(
+                    initialValue = 0.4f,
+                    targetValue = 0.08f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1600, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "pulseAlpha"
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(NightSkyDeep, DeepMosqueEmerald, NightSkyDeep)
+                            )
+                        )
+                        .safeDrawingPadding()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(160.dp)
+                                    .scale(scale)
+                                    .alpha(ringAlpha)
+                                    .clip(CircleShape)
+                                    .background(WarmGoldGlow)
+                            )
+                            Image(
+                                painter = painterResource(R.drawable.ic_salati_logo),
+                                contentDescription = stringResource(R.string.cd_app_logo),
+                                modifier = Modifier
+                                    .size(116.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+
+                        Spacer(Modifier.height(28.dp))
+
+                        Text(
+                            text = tr(stringResource(R.string.adhan_now_title), "It is time for prayer"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = WarmGoldGlow
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        Text(
+                            text = tr("صلاة ${prayerType.arabicName}", "${prayerType.displayName(AppLanguage.ENGLISH)} Prayer"),
+                            fontFamily = AmiriFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.displayLarge,
+                            color = SoftCream,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        Text(
+                            text = tr("بصوت الشيخ ${voice.name}", "By ${voice.displayName(AppLanguage.ENGLISH)}"),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = SoftCream.copy(alpha = 0.8f)
+                        )
+
+                        Spacer(Modifier.height(48.dp))
+
+                        Button(
+                            onClick = {
+                                AdhanForegroundService.stop(this@AdhanAlertActivity)
+                                finish()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = WarmGoldGlow,
+                                contentColor = DeepMosqueEmerald
+                            ),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .testTag("stop_adhan_fullscreen_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.NotificationsOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                text = tr(stringResource(R.string.stop_adhan), "Stop Adhan"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
