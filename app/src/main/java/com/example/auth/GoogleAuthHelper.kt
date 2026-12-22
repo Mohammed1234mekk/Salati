@@ -3,8 +3,11 @@ package com.example.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import android.util.Patterns
+import java.security.MessageDigest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -79,12 +82,36 @@ fun mapFirebaseAuthError(error: Throwable, isEnglish: Boolean): String {
     }
 }
 
-private fun mapCredentialError(error: GetCredentialException): String {
+private fun getAppSigningSha1(context: Context): String? = runCatching {
+    val pkg = context.packageName
+    val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val info = context.packageManager.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+        val signingInfo = info.signingInfo ?: return null
+        val sig = if (signingInfo.hasMultipleSigners()) {
+            signingInfo.apkContentsSigners.firstOrNull()
+        } else {
+            signingInfo.signingCertificateHistory.firstOrNull()
+        }
+        sig?.toByteArray()
+    } else {
+        @Suppress("DEPRECATION")
+        val info = context.packageManager.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
+        @Suppress("DEPRECATION")
+        info.signatures?.firstOrNull()?.toByteArray()
+    } ?: return null
+    val md = MessageDigest.getInstance("SHA-1").digest(sigBytes)
+    md.joinToString(":") { "%02X".format(it) }
+}.getOrNull()
+
+private fun mapCredentialError(context: Context, error: GetCredentialException): String {
     val raw = error.errorMessage?.toString().orEmpty().ifBlank { error.localizedMessage.orEmpty() }
     val lower = raw.lowercase()
+    val sha1Hint = lazy {
+        getAppSigningSha1(context)?.let { "\nبصمة SHA-1: $it" }.orEmpty()
+    }
     return when {
         "28444" in lower || "developer console" in lower || "developer_error" in lower || "10:" in lower ->
-            "إعدادات بصمة التوقيع (SHA-1) لهذا التطبيق غير مطابقة في Firebase Console (خطأ 28444)."
+            "إعدادات بصمة التوقيع (SHA-1) لهذا التطبيق غير مطابقة في Firebase Console (خطأ 28444).${sha1Hint.value}"
         "network" in lower || "7:" in lower || "timeout" in lower ->
             "تعذّر الاتصال بخدمات Google، تحقق من الإنترنت وحاول مجدداً."
         error is GetCredentialProviderConfigurationException ->
@@ -92,7 +119,7 @@ private fun mapCredentialError(error: GetCredentialException): String {
         error is NoCredentialException ->
             "لم يتم العثور على حساب Google متاح للتسجيل، تأكد من وجود حساب Google على الهاتف."
         "reauth" in lower || "16:" in lower ->
-            "تعذّرت مصادقة حساب Google، تأكد من تطابق بصمة SHA-1 في Firebase Console أو جرّب الدخول بالبريد وكلمة المرور."
+            "تعذّرت مصادقة حساب Google، أضف بصمة SHA-1 التالية في Firebase Console تحت التطبيق ${context.packageName} أو جرّب الدخول بالبريد وكلمة المرور.${sha1Hint.value}\n($raw)"
         raw.isNotBlank() ->
             "فشل تسجيل الدخول بحساب Google: $raw"
         else ->
@@ -314,7 +341,7 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: type=${e.type} msg=${e.errorMessage ?: e.message}", e)
             if (isConfigFailureDisguisedAsCancel(e)) {
-                onAuthError(mapCredentialError(e))
+                onAuthError(mapCredentialError(activity, e))
             } else {
                 onAuthCancelled()
             }
@@ -322,13 +349,13 @@ fun onGoogleSignInClicked(
             throw e
         } catch (e: GetCredentialCustomException) {
             Log.e("Auth", "Google Sign-In custom error: type=${e.type} msg=${e.errorMessage}", e)
-            onAuthError(mapCredentialError(e))
+            onAuthError(mapCredentialError(activity, e))
         } catch (e: GetCredentialUnknownException) {
             Log.e("Auth", "Google Sign-In unknown error: type=${e.type} msg=${e.errorMessage}", e)
-            onAuthError(mapCredentialError(e))
+            onAuthError(mapCredentialError(activity, e))
         } catch (e: GetCredentialException) {
             Log.e("Auth", "Google Sign-In credential error: type=${e.type} msg=${e.errorMessage}", e)
-            onAuthError(mapCredentialError(e))
+            onAuthError(mapCredentialError(activity, e))
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(mapFirebaseAuthError(e, isEnglish = false))
