@@ -149,6 +149,7 @@ fun SettingsScreen(
     onSelectTheme: (ThemeMode) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
     onTestOverlayAdhan: () -> Unit,
+    onTestBackgroundAdhan: () -> Unit = {},
     onRequestNotificationPermission: () -> Unit,
     onSignedOut: () -> Unit,
     modifier: Modifier = Modifier
@@ -163,6 +164,24 @@ fun SettingsScreen(
     var hasExactAlarmPerm by remember { mutableStateOf(AlarmScheduler.canScheduleExactAlarms(context)) }
     var hasNotifPerm by remember {
         mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
+    }
+    var hasFullScreenPerm by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val nm = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                nm.canUseFullScreenIntent()
+            } else {
+                true
+            }
+        )
+    }
+    var isIgnoringBatteryOpt by remember {
+        mutableStateOf(
+            runCatching {
+                val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+                pm.isIgnoringBatteryOptimizations(context.packageName)
+            }.getOrDefault(false)
+        )
     }
 
     var isSigningIn by remember { mutableStateOf(false) }
@@ -192,6 +211,16 @@ fun SettingsScreen(
                 hasOverlayPerm = Settings.canDrawOverlays(context)
                 hasExactAlarmPerm = AlarmScheduler.canScheduleExactAlarms(context)
                 hasNotifPerm = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                hasFullScreenPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val nm = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                    nm.canUseFullScreenIntent()
+                } else {
+                    true
+                }
+                isIgnoringBatteryOpt = runCatching {
+                    val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+                    pm.isIgnoringBatteryOptimizations(context.packageName)
+                }.getOrDefault(false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -212,6 +241,25 @@ fun SettingsScreen(
                 Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                 Uri.parse("package:${context.packageName}")
             )
+            context.startActivity(intent)
+        }
+    }
+
+    val openFullScreenIntentSettings = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.parse("package:${context.packageName}")
+                )
+                context.startActivity(intent)
+            }
+        }
+    }
+
+    val openBatteryOptimizationSettings: () -> Unit = {
+        runCatching {
+            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
             context.startActivity(intent)
         }
     }
@@ -689,6 +737,27 @@ fun SettingsScreen(
                             }
                         }
 
+                        FilledTonalButton(
+                            onClick = onTestBackgroundAdhan,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("test_background_adhan_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Alarm,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                tr(
+                                    "تجربة الأذان والتطبيق مقفول (بعد 10 ثوانٍ)",
+                                    "Test Adhan in background (10s)"
+                                )
+                            )
+                        }
+
                         HorizontalDivider()
 
                         // Exact Alarms row
@@ -715,6 +784,34 @@ fun SettingsScreen(
                             ),
                             granted = hasNotifPerm,
                             onAction = onRequestNotificationPermission
+                        )
+
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            HorizontalDivider()
+                            PermissionStatusRow(
+                                icon = Icons.Filled.Notifications,
+                                title = tr("إظهار الأذان على شاشة القفل", "Full-screen lock alert"),
+                                desc = tr(
+                                    "السماح بإيقاظ الشاشة وعرض تنبيه الأذان عندما يكون الهاتف مقفولاً",
+                                    "Allow waking the screen to show the Adhan alert while locked"
+                                ),
+                                granted = hasFullScreenPerm,
+                                onAction = openFullScreenIntentSettings
+                            )
+                        }
+
+                        HorizontalDivider()
+
+                        // Battery optimization status row
+                        PermissionStatusRow(
+                            icon = Icons.Filled.Tune,
+                            title = tr("العمل في الخلفية بدون قيود", "Unrestricted background"),
+                            desc = tr(
+                                "استثنِ «صلاتي» من تحسين البطارية لضمان انطلاق صوت الأذان والتطبيق مغلق",
+                                "Exclude Salati from battery optimization so Adhan rings when closed"
+                            ),
+                            granted = isIgnoringBatteryOpt,
+                            onAction = openBatteryOptimizationSettings
                         )
 
                         HorizontalDivider()

@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -16,6 +17,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -34,6 +36,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
@@ -54,12 +57,17 @@ class AdhanForegroundService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var streamWatchdog: Runnable? = null
 
+    private var currentPrayerType: PrayerType = PrayerType.FAJR
+    private var currentMuezzinId: String = "alafasy"
+    private var currentIsPreview: Boolean = false
+    private var currentLang: AppLanguage = AppLanguage.ARABIC
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_ADHAN -> {
-                stopAllAndFinish()
+                stopAllAndFinish(completedNaturally = false)
                 return START_NOT_STICKY
             }
 
@@ -73,16 +81,40 @@ class AdhanForegroundService : Service() {
                 val lang = enumValues<AppLanguage>().firstOrNull { it.name == langCode }
                     ?: AppLanguage.ARABIC
 
-                ensureNotificationChannel()
-                startForeground(
-                    NOTIFICATION_ID,
-                    buildNotification(prayerType, muezzinId, isPreview, lang)
-                )
+                currentPrayerType = prayerType
+                currentMuezzinId = muezzinId
+                currentIsPreview = isPreview
+                currentLang = lang
+
+                ensureAllChannels(this, muezzinId, prayerType)
+                val notification = buildNotification(prayerType, muezzinId, isPreview, lang)
+                val startedFg = try {
+                    ServiceCompat.startForeground(
+                        this,
+                        NOTIFICATION_ID,
+                        notification,
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                        } else {
+                            0
+                        }
+                    )
+                    true
+                } catch (e: Exception) {
+                    Log.e(TAG, "startForeground failed; falling back to Adhan-sound notification", e)
+                    postFallbackSoundNotification(this, prayerType, muezzinId, isPreview, lang)
+                    false
+                }
+
+                if (!startedFg) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
 
                 acquireWakeLock()
                 vibrateGently()
                 showOverlayIfPermitted(prayerType, muezzinId, isPreview, lang)
-                playAdhanAudio(muezzinId)
+                playAdhanAudio(muezzinId, prayerType)
             }
         }
         return START_NOT_STICKY
@@ -93,7 +125,7 @@ class AdhanForegroundService : Service() {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val alarmVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
             val mediaVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-            // On emulators or phones where Alarm volume is muted while Media volume is up,
+            // On devices/emulators where Alarm volume is muted while Media volume is up,
             // route Adhan over USAGE_MEDIA so it stays clearly audible.
             if (alarmVol == 0 && mediaVol > 0) {
                 AudioAttributes.USAGE_MEDIA
@@ -186,18 +218,27 @@ class AdhanForegroundService : Service() {
         }
     }
 
-    private fun playAdhanAudio(muezzinId: String) {
+    private fun playAdhanAudio(muezzinId: String, prayerType: PrayerType) {
         releasePlayer()
         val voice = AudioCatalog.findMuezzin(muezzinId)
         val localFile = OfflineAudioManager.getDownloadedAdhanFile(this, voice.id)
-        val rawResId = OfflineAudioManager.bundledAdhanResId(voice.id)
+        val rawResId = OfflineAudioManager.bundledAdhanResId(voice.id, prayerType)
         val url = voice.streamUrl
 
         val usage = resolveAudioUsage()
         requestAudioFocus(usage)
 
+        // Watchdog guarantees fallback audio starts even if MediaPlayer hangs while preparing
+        val watchdog = Runnable {
+            Log.w(TAG, "Adhan prepare timeout for ${voice.id}, retrying bundled Adhan synchronously")
+            playBundledAdhan(rawResId, usage)
+        }
+        streamWatchdog = watchdog
+        mainHandler.postDelayed(watchdog, STREAM_TIMEOUT_MS)
+
         try {
             val player = MediaPlayer().apply {
+                setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(usage)
@@ -206,7 +247,7 @@ class AdhanForegroundService : Service() {
                 )
                 setVolume(1.0f, 1.0f)
                 when {
-                    localFile != null -> {
+                    localFile != null && !(prayerType == PrayerType.FAJR && voice.id == "alafasy") -> {
                         FileInputStream(localFile).use { fis ->
                             setDataSource(fis.fd)
                         }
@@ -224,7 +265,7 @@ class AdhanForegroundService : Service() {
                 }
                 setOnCompletionListener {
                     cancelWatchdog()
-                    stopAllAndFinish()
+                    stopAllAndFinish(completedNaturally = true)
                 }
                 setOnErrorListener { _, what, extra ->
                     Log.w(TAG, "Playback error ($what, $extra) for ${voice.id}, retrying bundled Adhan")
@@ -241,6 +282,7 @@ class AdhanForegroundService : Service() {
             mediaPlayer = player
         } catch (e: Exception) {
             Log.w(TAG, "MediaPlayer failed for ${voice.id} ($url), retrying bundled Adhan", e)
+            cancelWatchdog()
             if (localFile != null) {
                 playBundledAdhan(rawResId, usage)
             } else {
@@ -255,6 +297,7 @@ class AdhanForegroundService : Service() {
         try {
             val afd = resources.openRawResourceFd(rawResId)
             val player = MediaPlayer().apply {
+                setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(usage)
@@ -265,7 +308,7 @@ class AdhanForegroundService : Service() {
                 afd.use { descriptor ->
                     setDataSource(descriptor.fileDescriptor, descriptor.startOffset, descriptor.length)
                 }
-                setOnCompletionListener { stopAllAndFinish() }
+                setOnCompletionListener { stopAllAndFinish(completedNaturally = true) }
                 setOnErrorListener { _, _, _ ->
                     playSystemRingtoneFallback(usage)
                     true
@@ -286,10 +329,11 @@ class AdhanForegroundService : Service() {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
             if (uri == null) {
-                mainHandler.postDelayed({ stopAllAndFinish() }, 5000L)
+                mainHandler.postDelayed({ stopAllAndFinish(completedNaturally = true) }, 5000L)
                 return
             }
             val player = MediaPlayer().apply {
+                setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(usage)
@@ -299,7 +343,7 @@ class AdhanForegroundService : Service() {
                 setDataSource(this@AdhanForegroundService, uri)
                 isLooping = false
                 setOnCompletionListener {
-                    mainHandler.postDelayed({ stopAllAndFinish() }, 3000L)
+                    mainHandler.postDelayed({ stopAllAndFinish(completedNaturally = true) }, 3000L)
                 }
                 prepare()
                 start()
@@ -307,7 +351,7 @@ class AdhanForegroundService : Service() {
             mediaPlayer = player
         } catch (e: Exception) {
             Log.e(TAG, "System fallback tone failed", e)
-            mainHandler.postDelayed({ stopAllAndFinish() }, 6000L)
+            mainHandler.postDelayed({ stopAllAndFinish(completedNaturally = true) }, 6000L)
         }
     }
 
@@ -487,7 +531,7 @@ class AdhanForegroundService : Service() {
         mediaPlayer = null
     }
 
-    private fun stopAllAndFinish() {
+    private fun stopAllAndFinish(completedNaturally: Boolean = false) {
         mainHandler.removeCallbacksAndMessages(null)
         releasePlayer()
         mainHandler.post { removeOverlay() }
@@ -499,6 +543,9 @@ class AdhanForegroundService : Service() {
         }
         wakeLock = null
         stopForeground(STOP_FOREGROUND_REMOVE)
+        if (completedNaturally && !currentIsPreview) {
+            postCompletedSummaryNotification(this, currentPrayerType, currentMuezzinId, currentLang)
+        }
         stopSelf()
     }
 
@@ -513,22 +560,6 @@ class AdhanForegroundService : Service() {
             }
         }
         super.onDestroy()
-    }
-
-    private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.adhan_channel_name),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = getString(R.string.adhan_channel_desc)
-                setSound(null, null)
-                enableVibration(true)
-            }
-            manager.createNotificationChannel(channel)
-        }
     }
 
     private fun buildNotification(
@@ -564,7 +595,7 @@ class AdhanForegroundService : Service() {
         val isEn = lang == AppLanguage.ENGLISH
         val pLabel = prayerType.displayName(lang)
         val vLabel = voice.displayName(lang)
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, CHANNEL_SERVICE_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(
                 if (isPreview) {
@@ -575,6 +606,7 @@ class AdhanForegroundService : Service() {
             )
             .setContentText(if (isEn) "By: $vLabel" else "بصوت: $vLabel")
             .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setOngoing(true)
             .setContentIntent(fullScreenPending)
@@ -585,12 +617,160 @@ class AdhanForegroundService : Service() {
 
     companion object {
         private const val TAG = "AdhanService"
-        private const val STREAM_TIMEOUT_MS = 10_000L
-        const val CHANNEL_ID = "salati_adhan_channel"
+        private const val STREAM_TIMEOUT_MS = 6_000L
+        const val CHANNEL_SERVICE_ID = "salati_adhan_service_v2"
+        const val CHANNEL_SOUND_PREFIX = "salati_adhan_sound_v2_"
         const val NOTIFICATION_ID = 7701
         const val ACTION_START_ADHAN = "com.example.salati.START_ADHAN"
         const val ACTION_STOP_ADHAN = "com.example.salati.STOP_ADHAN"
         const val EXTRA_APP_LANG = "extra_app_lang"
+
+        fun soundChannelId(muezzinId: String, prayerType: PrayerType = PrayerType.DHUHR): String {
+            val resId = OfflineAudioManager.bundledAdhanResId(muezzinId, prayerType)
+            return "${CHANNEL_SOUND_PREFIX}$resId"
+        }
+
+        fun ensureAllChannels(
+            context: Context,
+            muezzinId: String = "alafasy",
+            prayerType: PrayerType = PrayerType.DHUHR
+        ) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+            // 1. Active foreground service channel (silent so it doesn't double-echo over MediaPlayer)
+            val serviceChannel = NotificationChannel(
+                CHANNEL_SERVICE_ID,
+                context.getString(R.string.adhan_channel_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = context.getString(R.string.adhan_channel_desc)
+                setSound(null, null)
+                enableVibration(true)
+                enableLights(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setBypassDnd(true)
+            }
+            manager.createNotificationChannel(serviceChannel)
+
+            // 2. Sound-enabled fallback channel carrying the real bundled Adhan audio URI
+            val rawResId = OfflineAudioManager.bundledAdhanResId(muezzinId, prayerType)
+            val soundUri = Uri.parse("android.resource://${context.packageName}/$rawResId")
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            val soundChannel = NotificationChannel(
+                soundChannelId(muezzinId, prayerType),
+                context.getString(R.string.adhan_sound_channel_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = context.getString(R.string.adhan_sound_channel_desc)
+                setSound(soundUri, attrs)
+                enableVibration(true)
+                enableLights(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setBypassDnd(true)
+            }
+            manager.createNotificationChannel(soundChannel)
+        }
+
+        /**
+         * Guarantees the user still hears the real Adhan sound and receives a lock-screen
+         * alert notification even if Android blocks foreground service startup.
+         */
+        fun postFallbackSoundNotification(
+            context: Context,
+            prayerType: PrayerType,
+            muezzinId: String,
+            isPreview: Boolean,
+            lang: AppLanguage
+        ) {
+            ensureAllChannels(context, muezzinId, prayerType)
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val voice = AudioCatalog.findMuezzin(muezzinId)
+            val fullScreenIntent = Intent(context, AdhanAlertActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(AlarmScheduler.EXTRA_PRAYER_TYPE, prayerType.name)
+                putExtra(AlarmScheduler.EXTRA_MUEZZIN_ID, muezzinId)
+                putExtra(AlarmScheduler.EXTRA_IS_PREVIEW, isPreview)
+            }
+            val fullScreenPending = PendingIntent.getActivity(
+                context,
+                9100 + prayerType.ordinal,
+                fullScreenIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val isEn = lang == AppLanguage.ENGLISH
+            val pLabel = prayerType.displayName(lang)
+            val vLabel = voice.displayName(lang)
+            val rawResId = OfflineAudioManager.bundledAdhanResId(muezzinId, prayerType)
+            val soundUri = Uri.parse("android.resource://${context.packageName}/$rawResId")
+            val notification = NotificationCompat.Builder(context, soundChannelId(muezzinId, prayerType))
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(
+                    if (isPreview) {
+                        if (isEn) "Adhan preview — $pLabel" else "تجربة الأذان — صلاة $pLabel"
+                    } else {
+                        if (isEn) "Time for $pLabel prayer" else "حان الآن موعد صلاة $pLabel"
+                    }
+                )
+                .setContentText(if (isEn) "By: $vLabel" else "بصوت: $vLabel")
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setSound(soundUri)
+                .setAutoCancel(true)
+                .setContentIntent(fullScreenPending)
+                .setFullScreenIntent(fullScreenPending, true)
+                .build()
+            try {
+                manager.notify(7800 + prayerType.ordinal, notification)
+            } catch (_: SecurityException) {
+                // POST_NOTIFICATIONS not granted yet
+            }
+        }
+
+        private fun postCompletedSummaryNotification(
+            context: Context,
+            prayerType: PrayerType,
+            muezzinId: String,
+            lang: AppLanguage
+        ) {
+            ensureAllChannels(context, muezzinId, prayerType)
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(AlarmScheduler.EXTRA_PRAYER_TYPE, prayerType.name)
+            }
+            val openPending = PendingIntent.getActivity(
+                context,
+                9200 + prayerType.ordinal,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val isEn = lang == AppLanguage.ENGLISH
+            val pLabel = prayerType.displayName(lang)
+            val notification = NotificationCompat.Builder(context, CHANNEL_SERVICE_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(
+                    if (isEn) "It is time for $pLabel prayer" else "حان وقت صلاة $pLabel"
+                )
+                .setContentText(
+                    if (isEn) "Tap to open Salati and log your prayer" else "اضغط لفتح صلاتي وتسجيل صلاتك"
+                )
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setAutoCancel(true)
+                .setContentIntent(openPending)
+                .build()
+            try {
+                manager.notify(7900 + prayerType.ordinal, notification)
+            } catch (_: SecurityException) {
+                // POST_NOTIFICATIONS not granted yet
+            }
+        }
 
         fun startPreview(
             context: Context,
@@ -605,14 +785,18 @@ class AdhanForegroundService : Service() {
                 putExtra(AlarmScheduler.EXTRA_IS_PREVIEW, true)
                 putExtra(EXTRA_APP_LANG, lang.name)
             }
-            ContextCompat.startForegroundService(context, intent)
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (_: Exception) {
+                postFallbackSoundNotification(context, prayerType, muezzinId, true, lang)
+            }
         }
 
         fun stop(context: Context) {
             val intent = Intent(context, AdhanForegroundService::class.java).apply {
                 action = ACTION_STOP_ADHAN
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
     }
 }

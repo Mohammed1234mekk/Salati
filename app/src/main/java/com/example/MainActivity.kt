@@ -13,23 +13,33 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Mosque
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
@@ -43,6 +53,7 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Mosque
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +62,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -64,6 +76,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +85,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -83,9 +98,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.ForumRepository
+import com.example.data.ServerConfigDoc
+import com.example.data.ServerConfigRepository
 import com.example.data.SupportChatRepository
 import com.example.domain.model.PrayerType
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
 import com.example.domain.model.SebhaState
 import com.example.domain.model.ThemeMode
 import com.example.service.AdhanForegroundService
@@ -190,26 +208,31 @@ fun SalatiAppRoot(
     var showSplash by rememberSaveable { mutableStateOf(true) }
 
     SalatiTheme(darkTheme = isDark, appLanguage = prefs.appLanguage) {
-        Crossfade(targetState = showSplash, label = "splashTransition") { inSplash ->
-            if (inSplash) {
-                // Strictly silent entry animation (zero audio played)
-                SilentSplashScreen(onFinished = { showSplash = false })
-            } else {
-                MainScaffoldContent(
-                    viewModel = viewModel,
-                    prefs = prefs,
-                    todayLog = todayLog,
-                    schedule = schedule,
-                    dhikrCounts = dhikrCounts,
-                    sebhaState = sebhaState,
-                    audioState = audioState,
-                    offlineDownloads = offlineDownloads,
-                    offlineBytesUsed = offlineBytesUsed,
-                    statusMessage = statusMessage,
-                    syncMessage = syncMessage,
-                    isRefreshingLocation = isRefreshingLocation,
-                    currentUser = currentUser
-                )
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            Crossfade(targetState = showSplash, label = "splashTransition") { inSplash ->
+                if (inSplash) {
+                    // Strictly silent entry animation (zero audio played)
+                    SilentSplashScreen(onFinished = { showSplash = false })
+                } else {
+                    MainScaffoldContent(
+                        viewModel = viewModel,
+                        prefs = prefs,
+                        todayLog = todayLog,
+                        schedule = schedule,
+                        dhikrCounts = dhikrCounts,
+                        sebhaState = sebhaState,
+                        audioState = audioState,
+                        offlineDownloads = offlineDownloads,
+                        offlineBytesUsed = offlineBytesUsed,
+                        statusMessage = statusMessage,
+                        syncMessage = syncMessage,
+                        isRefreshingLocation = isRefreshingLocation,
+                        currentUser = currentUser
+                    )
+                }
             }
         }
     }
@@ -239,6 +262,21 @@ private fun MainScaffoldContent(
         mutableStateOf(currentUser?.uid?.let { ProfileNameStore.getSavedName(context, it) })
     }
     var showEditNameDialog by remember(currentUser?.uid) { mutableStateOf(false) }
+    val maintenanceScope = rememberCoroutineScope()
+    val serverRepo = remember(context) { runCatching { ServerConfigRepository(context) }.getOrNull() }
+    var serverConfig by remember { mutableStateOf(ServerConfigDoc()) }
+    var adminBypassMaintenance by rememberSaveable { mutableStateOf(false) }
+    var isRecheckingMaintenance by remember { mutableStateOf(false) }
+    LaunchedEffect(serverRepo) {
+        serverRepo?.observeConfig()
+            ?.catch { }
+            ?.collect { config ->
+                serverConfig = config
+                if (!config.isMaintenanceMode) {
+                    adminBypassMaintenance = false
+                }
+            }
+    }
 
     // Live server push listener: notify immediately when Admin publishes a new Forum post
     val forumRepo = remember(context) { runCatching { ForumRepository(context) }.getOrNull() }
@@ -298,23 +336,29 @@ private fun MainScaffoldContent(
         }
     }
     val isVerifiedAdmin = currentUser != null && isServerVerifiedAdmin
-    var lastSeenAdminMsgId by remember { mutableStateOf<String?>(null) }
+    var lastSeenAdminReplyMarker by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var supportInitialized by remember { mutableStateOf(false) }
     LaunchedEffect(currentUser?.uid, supportRepo) {
         val uid = currentUser?.uid
         supportInitialized = false
-        lastSeenAdminMsgId = null
+        lastSeenAdminReplyMarker = emptyMap()
         if (uid != null && supportRepo != null) {
-            supportRepo.observeThreadMessages(uid)
+            supportRepo.observeUserConversations(uid)
                 .catch { }
-                .collect { msgs ->
-                    val newestAdmin = msgs.lastOrNull { it.senderRole == "ADMIN" }
+                .collect { conversations ->
+                    val currentMarkers: Map<String, Long> = conversations
+                        .filter { it.lastSenderRole == "ADMIN" }
+                        .associate { it.id to (it.updatedAt?.toDate()?.time ?: 0L) }
                     if (!supportInitialized) {
-                        lastSeenAdminMsgId = newestAdmin?.id
+                        lastSeenAdminReplyMarker = currentMarkers
                         supportInitialized = true
-                    } else if (newestAdmin != null && newestAdmin.id != lastSeenAdminMsgId) {
-                        lastSeenAdminMsgId = newestAdmin.id
-                        if (!showContactChat) {
+                    } else {
+                        val hasNewAdminReply = currentMarkers.any { (convId, updatedAt) ->
+                            val prev = lastSeenAdminReplyMarker[convId]
+                            prev == null || updatedAt > prev
+                        }
+                        lastSeenAdminReplyMarker = currentMarkers
+                        if (hasNewAdminReply && !showContactChat) {
                             val res = snackbarHostState.showSnackbar(
                                 message = if (prefs.appLanguage == com.example.domain.model.AppLanguage.ENGLISH) {
                                     "New reply from Salati Support"
@@ -384,10 +428,54 @@ private fun MainScaffoldContent(
         }
     }
 
+    // Pre-create Adhan (service + fallback sound) and reminder notification channels on startup/voice change
+    LaunchedEffect(prefs.muezzinId) {
+        AdhanForegroundService.ensureAllChannels(context, prefs.muezzinId, PrayerType.DHUHR)
+        AdhanForegroundService.ensureAllChannels(context, prefs.muezzinId, PrayerType.FAJR)
+        com.example.receiver.PrayerReminderReceiver.ensureChannel(context)
+    }
+
+    // Smoothly request POST_NOTIFICATIONS once after splash on Android 13+ so closed-app Adhan alerts work out of the box
+    var promptedNotifOnce by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!promptedNotifOnce && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            promptedNotifOnce = true
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     val triggerAdhanPreview = {
         requestNotificationsIfNeeded()
         val nextType = schedule.nextPrayer?.type ?: PrayerType.FAJR
         AdhanForegroundService.startPreview(context, nextType, prefs.muezzinId, prefs.appLanguage)
+    }
+
+    val triggerBackgroundAdhanTest = {
+        requestNotificationsIfNeeded()
+        val nextType = schedule.nextPrayer?.type ?: PrayerType.FAJR
+        com.example.service.AlarmScheduler.scheduleTestAdhanInSeconds(
+            context = context,
+            prayerType = nextType,
+            muezzinId = prefs.muezzinId,
+            lang = prefs.appLanguage,
+            delaySeconds = 10
+        )
+        maintenanceScope.launch {
+            snackbarHostState.showSnackbar(
+                if (prefs.appLanguage == com.example.domain.model.AppLanguage.ENGLISH) {
+                    "Adhan scheduled in 10 seconds — close or lock the app now to test!"
+                } else {
+                    "سيعمل الأذان بعد 10 ثوانٍ — أغلق التطبيق أو اقفل الشاشة الآن للتجربة!"
+                }
+            )
+        }
+        Unit
     }
 
     LaunchedEffect(statusMessage) {
@@ -421,12 +509,16 @@ private fun MainScaffoldContent(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
         val useRail = maxWidth >= 840.dp
 
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = WindowInsets.systemBars,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             floatingActionButton = {
                 Surface(
@@ -488,6 +580,7 @@ private fun MainScaffoldContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .imePadding()
             ) {
                 if (useRail) {
                     NavigationRail(
@@ -633,6 +726,7 @@ private fun MainScaffoldContent(
                                 onSelectTheme = viewModel::setThemeMode,
                                 onSelectLanguage = viewModel::setAppLanguage,
                                 onTestOverlayAdhan = triggerAdhanPreview,
+                                onTestBackgroundAdhan = triggerBackgroundAdhanTest,
                                 onRequestNotificationPermission = requestNotificationsIfNeeded,
                                 onSignedOut = { viewModel.detachCloudSync() }
                             )
@@ -641,6 +735,30 @@ private fun MainScaffoldContent(
                 }
             }
         }
+    }
+
+    // Full-screen live Maintenance Mode enforcement driven by /appConfig/serverStatus
+    if (serverConfig.isMaintenanceMode && !(isVerifiedAdmin && adminBypassMaintenance)) {
+        MaintenanceModeOverlay(
+            message = serverConfig.maintenanceMessage.ifBlank {
+                tr(
+                    "التطبيق قيد تحديث وصيانة سريعة الآن، سنعود خلال لحظات إن شاء الله.",
+                    "The app is currently undergoing quick maintenance. Please check back shortly."
+                )
+            },
+            isChecking = isRecheckingMaintenance,
+            canAdminBypass = isVerifiedAdmin,
+            onRetry = {
+                if (!isRecheckingMaintenance && serverRepo != null) {
+                    isRecheckingMaintenance = true
+                    maintenanceScope.launch {
+                        serverRepo.pingServerMillis()
+                        isRecheckingMaintenance = false
+                    }
+                }
+            },
+            onAdminBypass = { adminBypassMaintenance = true }
+        )
     }
 
     if (showContactChat) {
@@ -663,6 +781,126 @@ private fun MainScaffoldContent(
                 showEditNameDialog = false
             }
         )
+    }
+}
+
+@Composable
+private fun MaintenanceModeOverlay(
+    message: String,
+    isChecking: Boolean,
+    canAdminBypass: Boolean,
+    onRetry: () -> Unit,
+    onAdminBypass: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("maintenance_mode_overlay"),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 4.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 460.dp)
+                    .border(
+                        1.dp,
+                        WarmGoldGlow.copy(alpha = 0.55f),
+                        RoundedCornerShape(28.dp)
+                    )
+            ) {
+                Column(
+                    modifier = Modifier.padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = WarmGoldGlow.copy(alpha = 0.16f),
+                        modifier = Modifier.size(76.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Build,
+                                contentDescription = tr("وضع الصيانة", "Maintenance mode"),
+                                tint = WarmGoldGlow,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = tr("التطبيق في وضع الصيانة", "Under Maintenance"),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(Modifier.height(4.dp))
+
+                    Button(
+                        onClick = onRetry,
+                        enabled = !isChecking,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("maintenance_retry_button")
+                    ) {
+                        if (isChecking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                text = tr("إعادة التحقق", "Check again"),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (canAdminBypass) {
+                        OutlinedButton(
+                            onClick = onAdminBypass,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("maintenance_admin_bypass_button")
+                        ) {
+                            Text(
+                                text = tr("دخول مؤقت (إدارة)", "Admin Preview Bypass"),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

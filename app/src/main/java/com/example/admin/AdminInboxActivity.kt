@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -113,12 +114,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.credentials.CredentialManager
+import coil.compose.AsyncImage
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOutGoogle
 import com.example.data.AdminAccessCheck
 import com.example.data.AdminMemberDoc
 import com.example.data.AdminRequestDoc
 import com.example.data.ForumRepository
+import com.example.data.PasswordResetApprovalRepository
+import com.example.data.PasswordResetRequestDoc
+import com.example.data.SecurityAuditLogDoc
 import com.example.data.ServerConfigRepository
 import com.example.data.SupportChatRepository
 import com.example.data.SupportMessageDoc
@@ -234,6 +239,19 @@ private fun AdminInboxRoot() {
 
     // Authoritative server-side verification: reloads profile, refreshes ID token custom claims,
     // enforces email verification (unless explicit server claim), checks suspension, and probes Firestore with Source.SERVER.
+    // Immediately re-verify server-side access whenever the app returns to foreground
+    // so deleting or suspending an approved email revokes even an already-open session.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, currentUser?.uid) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && currentUser != null) {
+                adminCheckNonce++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(currentUser?.uid, adminCheckNonce, repository) {
         if (currentUser != null && repository != null) {
             isCheckingAdmin = true
@@ -309,7 +327,8 @@ private fun AdminInboxRoot() {
 
             // Never allow unauthenticated users into the Admin dashboard
             currentUser == null || repository == null -> Scaffold(
-                contentWindowInsets = WindowInsets.safeDrawing
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.systemBars
             ) { padding ->
                 Box(
                     modifier = Modifier
@@ -1014,6 +1033,14 @@ private fun AdminInboxMainScreen(
     var allRequests by remember { mutableStateOf<List<AdminRequestDoc>>(emptyList()) }
     var pendingRequests by remember { mutableStateOf<List<AdminRequestDoc>>(emptyList()) }
     var knownPendingIds by remember { mutableStateOf<Set<String>?>(null) }
+    val passwordResetRepo = remember(context) {
+        runCatching { PasswordResetApprovalRepository(context) }.getOrNull()
+    }
+    var passwordResetRequests by remember { mutableStateOf<List<PasswordResetRequestDoc>>(emptyList()) }
+    var securityAuditLogs by remember { mutableStateOf<List<SecurityAuditLogDoc>>(emptyList()) }
+    var knownPendingResetIds by remember { mutableStateOf<Set<String>?>(null) }
+    var isResetActionBusy by remember { mutableStateOf(false) }
+    var resetActionError by remember { mutableStateOf<String?>(null) }
     var adminsDialogInitialTab by remember { mutableIntStateOf(0) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var adminErrorMsg by remember { mutableStateOf<String?>(null) }
@@ -1022,6 +1049,8 @@ private fun AdminInboxMainScreen(
     var isSending by remember { mutableStateOf(false) }
     var showChangePinDialog by remember { mutableStateOf(false) }
     var showAdminsDialog by remember { mutableStateOf(false) }
+    var showEndConversationDialog by remember { mutableStateOf(false) }
+    var isEndingConversation by remember { mutableStateOf(false) }
     var previewBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
     val listState = rememberLazyListState()
@@ -1048,6 +1077,11 @@ private fun AdminInboxMainScreen(
                 }
                 knownUnreadKey = unreadKeys
                 threads = list
+                activeThread?.let { cur ->
+                    list.firstOrNull { it.id == cur.id }?.let { updated ->
+                        activeThread = updated
+                    }
+                }
                 errorMsg = null
             }
     }
@@ -1105,6 +1139,55 @@ private fun AdminInboxMainScreen(
         }
     }
 
+    // Owner-only live observation of Admin Password Reset Requests + instant notification
+    LaunchedEffect(isPrimaryOwner, passwordResetRepo) {
+        if (isPrimaryOwner && passwordResetRepo != null) {
+            passwordResetRepo.observeAllPasswordResetRequests()
+                .catch { resetActionError = it.localizedMessage }
+                .collect { list ->
+                    val pendingResets = list.filter {
+                        it.effectiveStatus() == PasswordResetRequestDoc.STATUS_PENDING
+                    }
+                    val currentIds = pendingResets.map { it.requestId.ifBlank { it.id } }.toSet()
+                    val prev = knownPendingResetIds
+                    if (prev != null) {
+                        val brandNew = pendingResets.firstOrNull {
+                            it.requestId.ifBlank { it.id } !in prev
+                        }
+                        if (brandNew != null) {
+                            val emailKey = brandNew.email.trim().lowercase()
+                            val resolvedName = cloudAdmins
+                                .firstOrNull { it.email.trim().lowercase() == emailKey }
+                                ?.displayName?.takeIf { it.isNotBlank() }
+                                ?: allRequests.firstOrNull { it.email.trim().lowercase() == emailKey }
+                                    ?.displayName?.takeIf { it.isNotBlank() }
+                                ?: brandNew.adminName.ifBlank { brandNew.email.substringBefore("@") }
+                            AdminApprovalNotifications.notifyOwnerPasswordResetRequest(
+                                context = context,
+                                adminName = resolvedName,
+                                adminEmail = brandNew.email
+                            )
+                        }
+                    }
+                    knownPendingResetIds = currentIds
+                    passwordResetRequests = list
+                }
+        } else {
+            passwordResetRequests = emptyList()
+            knownPendingResetIds = null
+        }
+    }
+
+    LaunchedEffect(isPrimaryOwner, passwordResetRepo) {
+        if (isPrimaryOwner && passwordResetRepo != null) {
+            passwordResetRepo.observeSecurityAuditLogs()
+                .catch { }
+                .collect { securityAuditLogs = it }
+        } else {
+            securityAuditLogs = emptyList()
+        }
+    }
+
     LaunchedEffect(activeThread?.id) {
         val threadId = activeThread?.id ?: return@LaunchedEffect
         repository.markThreadReadByAdmin(threadId)
@@ -1132,7 +1215,7 @@ private fun AdminInboxMainScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets.systemBars,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -1154,14 +1237,26 @@ private fun AdminInboxMainScreen(
                 },
                 title = {
                     if (activeThread != null) {
-                        val activeName = formatThreadDisplayName(activeThread!!)
-                        val isWaiting = activeThread!!.hasUnreadForAdmin ||
-                            messages.lastOrNull()?.senderRole == "USER"
+                        val cur = activeThread!!
+                        val activeName = formatThreadDisplayName(cur)
+                        val isWaiting = !cur.isClosed() && (cur.hasUnreadForAdmin ||
+                            messages.lastOrNull()?.senderRole == "USER")
+                        val subtitle = when {
+                            cur.isClosed() -> "محادثة منتهية · ${cur.userEmail.ifBlank { cur.userPhone }}"
+                            isWaiting -> "بانتظار ردك الآن · ${cur.userEmail.ifBlank { cur.userPhone }}"
+                            cur.assignedAdminName.isNotBlank() -> "المسؤول: ${cur.assignedAdminName}"
+                            else -> cur.userEmail.ifBlank { cur.userPhone }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            ChatUserAvatar(name = activeName, isAdmin = false, sizeDp = 38.dp)
+                            ChatUserAvatar(
+                                name = activeName,
+                                isAdmin = false,
+                                sizeDp = 38.dp,
+                                photoUrl = cur.userPhotoUrl
+                            )
                             Column {
                                 Text(
                                     text = activeName,
@@ -1171,13 +1266,13 @@ private fun AdminInboxMainScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (isWaiting) {
-                                        "بانتظار ردك الآن · ${activeThread!!.userEmail}"
-                                    } else {
-                                        activeThread!!.userEmail
-                                    },
+                                    text = subtitle,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isWaiting) WarmGoldGlow else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = when {
+                                        cur.isClosed() -> MaterialTheme.colorScheme.error
+                                        isWaiting -> WarmGoldGlow
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1186,22 +1281,35 @@ private fun AdminInboxMainScreen(
                     } else {
                         Column {
                             Text(
-                                text = "إدارة صلاتي · المحادثات",
+                                text = "إدارة صلاتي · محادثات الدعم",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val waitingCount = threads.count { it.hasUnreadForAdmin || it.lastSenderRole == "USER" }
+                            val unreadCount = threads.count { !it.isClosed() && it.effectiveUnreadAdminCount() > 0 }
                             Text(
-                                text = if (waitingCount > 0) "$waitingCount محادثة بانتظار الرد" else "${threads.size} محادثة",
+                                text = if (unreadCount > 0) "$unreadCount محادثة غير مقروءة" else "${threads.size} محادثة",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (waitingCount > 0) WarmGoldGlow else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (unreadCount > 0) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 },
                 actions = {
+                    if (activeThread != null && !activeThread!!.isClosed()) {
+                        TextButton(
+                            onClick = { showEndConversationDialog = true },
+                            enabled = !isEndingConversation,
+                            modifier = Modifier.testTag("admin_end_conversation_button")
+                        ) {
+                            Text(
+                                text = "إنهاء",
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                     if (isPrimaryOwner) {
                         IconButton(
                             onClick = {
@@ -1298,6 +1406,63 @@ private fun AdminInboxMainScreen(
                         }
                     }
                 }
+                val pendingResetRequests = passwordResetRequests.filter {
+                    it.effectiveStatus() == PasswordResetRequestDoc.STATUS_PENDING
+                }
+                if (isPrimaryOwner && pendingResetRequests.isNotEmpty()) {
+                    val firstReset = pendingResetRequests.first()
+                    val emailKey = firstReset.email.trim().lowercase()
+                    val resetDisplayName = cloudAdmins
+                        .firstOrNull { it.email.trim().lowercase() == emailKey }
+                        ?.displayName?.takeIf { it.isNotBlank() }
+                        ?: firstReset.adminName.ifBlank { firstReset.email.substringBefore("@") }
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.42f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .border(1.dp, WarmGoldGlow.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                resetActionError = null
+                                monitoringInitialSubTab = 3
+                                selectedTab = 3
+                            }
+                            .testTag("admin_pending_password_reset_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = WarmGoldGlow,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (pendingResetRequests.size == 1) {
+                                        "طلب تغيير كلمة مرور: $resetDisplayName"
+                                    } else {
+                                        "${pendingResetRequests.size} طلبات تغيير كلمة مرور بانتظار موافقتك"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${firstReset.email} · السبب: نسيان كلمة المرور — اضغط للموافقة أو الرفض",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = WarmGoldGlow
+                                )
+                            }
+                        }
+                    }
+                }
+                val totalUnreadMessages = threads.sumOf {
+                    if (it.isClosed()) 0 else it.effectiveUnreadAdminCount()
+                }
                 TabRow(
                     selectedTabIndex = selectedTab.coerceAtMost(if (isPrimaryOwner) 3 else 2),
                     containerColor = MaterialTheme.colorScheme.surface
@@ -1305,8 +1470,45 @@ private fun AdminInboxMainScreen(
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        text = { Text("الرسائل", maxLines = 1, style = MaterialTheme.typography.labelMedium) },
-                        icon = { Icon(Icons.Filled.MarkEmailUnread, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("الرسائل", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                if (totalUnreadMessages > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFE53935))
+                                            .testTag("admin_messages_red_dot")
+                                    )
+                                }
+                            }
+                        },
+                        icon = {
+                            Box {
+                                Icon(Icons.Filled.MarkEmailUnread, contentDescription = null, modifier = Modifier.size(18.dp))
+                                if (totalUnreadMessages > 0) {
+                                    Surface(
+                                        color = Color(0xFFE53935),
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(start = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = if (totalUnreadMessages > 99) "99+" else totalUnreadMessages.toString(),
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        },
                         modifier = Modifier.testTag("admin_tab_messages")
                     )
                     Tab(
@@ -1324,15 +1526,16 @@ private fun AdminInboxMainScreen(
                         modifier = Modifier.testTag("admin_tab_server")
                     )
                     if (isPrimaryOwner) {
+                        val totalOwnerAlerts = pendingRequests.size + pendingResetRequests.size
                         Tab(
                             selected = selectedTab == 3,
                             onClick = {
-                                monitoringInitialSubTab = 0
+                                monitoringInitialSubTab = if (pendingResetRequests.isNotEmpty()) 3 else 0
                                 selectedTab = 3
                             },
                             text = {
                                 Text(
-                                    text = if (pendingRequests.isNotEmpty()) "المراقبة (${pendingRequests.size})" else "المراقبة",
+                                    text = if (totalOwnerAlerts > 0) "المراقبة ($totalOwnerAlerts)" else "المراقبة",
                                     maxLines = 1,
                                     style = MaterialTheme.typography.labelMedium
                                 )
@@ -1420,6 +1623,84 @@ private fun AdminInboxMainScreen(
                                 isAdminBusy = false
                             }
                         },
+                        passwordResetRequests = passwordResetRequests,
+                        securityAuditLogs = securityAuditLogs,
+                        isResetBusy = isResetActionBusy,
+                        resetErrorMsg = resetActionError,
+                        onApprovePasswordReset = { req ->
+                            val repo = passwordResetRepo ?: return@OwnerMonitoringPanel
+                            isResetActionBusy = true
+                            resetActionError = null
+                            scope.launch {
+                                repo.approvePasswordResetRequest(req)
+                                    .onSuccess {
+                                        Toast.makeText(
+                                            context,
+                                            "تمت الموافقة على الطلب (صلاحية 15 دقيقة)",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    .onFailure {
+                                        resetActionError = it.localizedMessage ?: "تعذّرت الموافقة على الطلب"
+                                    }
+                                isResetActionBusy = false
+                            }
+                        },
+                        onRejectPasswordReset = { req, note ->
+                            val repo = passwordResetRepo ?: return@OwnerMonitoringPanel
+                            isResetActionBusy = true
+                            resetActionError = null
+                            scope.launch {
+                                repo.rejectPasswordResetRequest(req, note)
+                                    .onSuccess {
+                                        Toast.makeText(
+                                            context,
+                                            "تم رفض طلب تغيير كلمة المرور",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                    .onFailure {
+                                        resetActionError = it.localizedMessage ?: "تعذّر رفض الطلب"
+                                    }
+                                isResetActionBusy = false
+                            }
+                        },
+                        onAddApprovedEmail = { name, email, phone ->
+                            isAdminBusy = true
+                            adminErrorMsg = null
+                            scope.launch {
+                                repository.addOrUpdateAdmin(name, email, phone)
+                                    .onSuccess {
+                                        Toast.makeText(context, "تم إضافة واعتماد البريد الإلكتروني بنجاح", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذّرت إضافة البريد" }
+                                isAdminBusy = false
+                            }
+                        },
+                        onEditApprovedEmail = { oldEmail, newEmail, name, phone ->
+                            isAdminBusy = true
+                            adminErrorMsg = null
+                            scope.launch {
+                                repository.updateApprovedAdminEmail(oldEmail, newEmail, name, phone)
+                                    .onSuccess {
+                                        Toast.makeText(context, "تم تحديث البريد المعتمد بنجاح", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذّر تعديل البريد" }
+                                isAdminBusy = false
+                            }
+                        },
+                        onDeleteApprovedEmail = { email ->
+                            isAdminBusy = true
+                            adminErrorMsg = null
+                            scope.launch {
+                                repository.removeAdmin(email)
+                                    .onSuccess {
+                                        Toast.makeText(context, "تم حذف البريد وسحب الصلاحية فوراً", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذّر حذف البريد" }
+                                isAdminBusy = false
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 } else if (selectedTab == 2) {
@@ -1485,22 +1766,39 @@ private fun AdminInboxMainScreen(
                     }
                     items(threads, key = { it.id }) { thread ->
                         val displayName = formatThreadDisplayName(thread)
-                        val isWaiting = thread.hasUnreadForAdmin || thread.lastSenderRole == "USER"
+                        val isClosed = thread.isClosed()
+                        val unreadCnt = if (isClosed) 0 else thread.effectiveUnreadAdminCount()
+                        val hasUnread = unreadCnt > 0
+                        val statusCode = thread.effectiveStatus()
+                        val isWaiting = statusCode == SupportThreadDoc.STATUS_WAITING
+                        val statusColor = when (statusCode) {
+                            SupportThreadDoc.STATUS_CLOSED -> MaterialTheme.colorScheme.error
+                            SupportThreadDoc.STATUS_WAITING -> Color(0xFFE53935)
+                            SupportThreadDoc.STATUS_REPLIED -> SuccessJade
+                            else -> WarmGoldGlow
+                        }
+                        val statusLabel = when (statusCode) {
+                            SupportThreadDoc.STATUS_CLOSED -> "مغلقة"
+                            SupportThreadDoc.STATUS_WAITING -> "بانتظار الرد"
+                            SupportThreadDoc.STATUS_REPLIED -> "تم الرد"
+                            else -> "مفتوحة"
+                        }
                         val previewPrefix = if (thread.lastSenderRole == "ADMIN") "أنت: " else ""
+                        val contactMeta = thread.userEmail.ifBlank { thread.userPhone }
                         Card(
                             shape = RoundedCornerShape(18.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (thread.hasUnreadForAdmin) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface
+                                containerColor = when {
+                                    hasUnread -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
+                                    isClosed -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    else -> MaterialTheme.colorScheme.surface
                                 }
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
-                                    width = if (thread.hasUnreadForAdmin) 1.2.dp else 0.7.dp,
-                                    color = if (thread.hasUnreadForAdmin) WarmGoldGlow else MaterialTheme.colorScheme.outlineVariant,
+                                    width = if (hasUnread) 1.2.dp else 0.7.dp,
+                                    color = if (hasUnread) Color(0xFFE53935).copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant,
                                     shape = RoundedCornerShape(18.dp)
                                 )
                                 .clip(RoundedCornerShape(18.dp))
@@ -1515,21 +1813,26 @@ private fun AdminInboxMainScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Box {
-                                    ChatUserAvatar(name = displayName, isAdmin = false, sizeDp = 46.dp)
-                                    if (thread.hasUnreadForAdmin) {
+                                    ChatUserAvatar(
+                                        name = displayName,
+                                        isAdmin = false,
+                                        sizeDp = 46.dp,
+                                        photoUrl = thread.userPhotoUrl
+                                    )
+                                    if (hasUnread) {
                                         Box(
                                             modifier = Modifier
                                                 .size(12.dp)
                                                 .align(Alignment.TopEnd)
                                                 .clip(CircleShape)
-                                                .background(WarmGoldGlow)
+                                                .background(Color(0xFFE53935))
                                                 .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
                                         )
                                     }
                                 }
                                 Column(
                                     modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1549,9 +1852,18 @@ private fun AdminInboxMainScreen(
                                                 text = timeFmt.format(d),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontSize = 11.sp,
-                                                color = if (isWaiting) WarmGoldGlow else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                                color = if (hasUnread) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                                             )
                                         }
+                                    }
+                                    if (contactMeta.isNotBlank()) {
+                                        Text(
+                                            text = contactMeta,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1561,7 +1873,7 @@ private fun AdminInboxMainScreen(
                                         Text(
                                             text = "$previewPrefix${thread.lastMessage.ifBlank { "محادثة جديدة" }}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (thread.hasUnreadForAdmin) {
+                                            color = if (hasUnread) {
                                                 MaterialTheme.colorScheme.onSurface
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -1570,12 +1882,23 @@ private fun AdminInboxMainScreen(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
+                                        if (unreadCnt > 0) {
+                                            Surface(
+                                                color = Color(0xFFE53935),
+                                                shape = CircleShape
+                                            ) {
+                                                Text(
+                                                    text = if (unreadCnt > 99) "99+" else unreadCnt.toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         Surface(
-                                            color = if (isWaiting) {
-                                                WarmGoldGlow.copy(alpha = 0.18f)
-                                            } else {
-                                                SuccessJade.copy(alpha = 0.14f)
-                                            },
+                                            color = statusColor.copy(alpha = 0.16f),
                                             shape = RoundedCornerShape(50.dp)
                                         ) {
                                             Row(
@@ -1584,20 +1907,32 @@ private fun AdminInboxMainScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
                                                 Icon(
-                                                    imageVector = if (isWaiting) Icons.Filled.Schedule else Icons.Filled.DoneAll,
+                                                    imageVector = when (statusCode) {
+                                                        SupportThreadDoc.STATUS_CLOSED -> Icons.Filled.Lock
+                                                        SupportThreadDoc.STATUS_WAITING -> Icons.Filled.Schedule
+                                                        else -> Icons.Filled.DoneAll
+                                                    },
                                                     contentDescription = null,
-                                                    tint = if (isWaiting) WarmGoldGlow else SuccessJade,
+                                                    tint = statusColor,
                                                     modifier = Modifier.size(12.dp)
                                                 )
                                                 Text(
-                                                    text = if (isWaiting) "بانتظار الرد" else "تم الرد",
+                                                    text = statusLabel,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (isWaiting) WarmGoldGlow else SuccessJade
+                                                    color = statusColor
                                                 )
                                             }
                                         }
+                                    }
+                                    if (thread.assignedAdminName.isNotBlank()) {
+                                        Text(
+                                            text = "المسؤول: ${thread.assignedAdminName}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
                                     }
                                 }
                             }
@@ -1611,6 +1946,7 @@ private fun AdminInboxMainScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .imePadding()
             ) {
                 LazyColumn(
                     state = listState,
@@ -1784,70 +2120,133 @@ private fun AdminInboxMainScreen(
 
                 HorizontalDivider()
 
-                QuickReplyChipsBar(
-                    onSelectTemplate = { template -> replyText = template }
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = replyText,
-                        onValueChange = { if (it.length <= 1000) replyText = it },
-                        placeholder = { Text("اكتب ردك للمستخدم...") },
-                        maxLines = 3,
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("admin_reply_input")
-                    )
-                    Spacer(Modifier.width(8.dp))
+                if (activeThread?.isClosed() == true) {
                     Surface(
-                        color = if (replyText.isNotBlank() && !isSending) {
-                            SuccessJade
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = replyText.isNotBlank() && !isSending) {
-                                val threadId = activeThread?.id ?: return@clickable
-                                val body = replyText.trim()
-                                isSending = true
-                                scope.launch {
-                                    repository.sendAdminReply(threadId, body)
-                                        .onSuccess { replyText = "" }
-                                        .onFailure { errorMsg = it.localizedMessage }
-                                    isSending = false
-                                }
-                            }
-                            .testTag("admin_send_reply_button")
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("admin_conversation_closed_banner")
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (isSending) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color.White
-                                )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "تم إنهاء هذه المحادثة. السجل محفوظ بالكامل ولا يمكن للمستخدم إرسال رسائل جديدة فيها.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                } else {
+                    QuickReplyChipsBar(
+                        onSelectTemplate = { template -> replyText = template }
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = replyText,
+                            onValueChange = { if (it.length <= 1000) replyText = it },
+                            placeholder = { Text("اكتب ردك للمستخدم...") },
+                            maxLines = 3,
+                            shape = RoundedCornerShape(22.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_reply_input")
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            color = if (replyText.isNotBlank() && !isSending) {
+                                SuccessJade
                             } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "إرسال الرد",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = replyText.isNotBlank() && !isSending) {
+                                    val threadId = activeThread?.id ?: return@clickable
+                                    val body = replyText.trim()
+                                    isSending = true
+                                    scope.launch {
+                                        repository.sendAdminReply(
+                                            threadId = threadId,
+                                            text = body,
+                                            adminName = adminProfile.fullName
+                                        )
+                                            .onSuccess { replyText = "" }
+                                            .onFailure { errorMsg = it.localizedMessage }
+                                        isSending = false
+                                    }
+                                }
+                                .testTag("admin_send_reply_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (isSending) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "إرسال الرد",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showEndConversationDialog && activeThread != null) {
+        val target = activeThread!!
+        AlertDialog(
+            onDismissRequest = { showEndConversationDialog = false },
+            title = { Text("إنهاء المحادثة؟", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("هل أنت متأكد من إنهاء المحادثة مع ${formatThreadDisplayName(target)}؟ سيتم الاحتفاظ بسجل الرسائل كاملاً، ولن يتمكن المستخدم من إرسال رسائل جديدة إلا عبر محادثة جديدة.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showEndConversationDialog = false
+                        isEndingConversation = true
+                        scope.launch {
+                            repository.endConversation(target.id, adminProfile.fullName)
+                                .onSuccess {
+                                    Toast.makeText(context, "تم إنهاء المحادثة وحفظ السجل", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure { errorMsg = it.localizedMessage ?: "تعذّر إنهاء المحادثة" }
+                            isEndingConversation = false
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_end_conversation_button")
+                ) {
+                    Text("إنهاء المحادثة")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEndConversationDialog = false }) {
+                    Text("إلغاء")
+                }
+            }
+        )
     }
 
     if (showAdminsDialog && isPrimaryOwner) {
@@ -2734,7 +3133,8 @@ private val chatAvatarPalette = listOf(
 private fun ChatUserAvatar(
     name: String,
     isAdmin: Boolean,
-    sizeDp: Dp
+    sizeDp: Dp,
+    photoUrl: String? = null
 ) {
     val bgColor = if (isAdmin) {
         MaterialTheme.colorScheme.primaryContainer
@@ -2743,6 +3143,7 @@ private fun ChatUserAvatar(
         chatAvatarPalette[index]
     }
     val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "م"
+    val cleanPhoto = photoUrl?.trim()?.takeIf { it.startsWith("https://") }
     Surface(
         shape = CircleShape,
         color = bgColor,
@@ -2755,15 +3156,22 @@ private fun ChatUserAvatar(
             )
     ) {
         Box(contentAlignment = Alignment.Center) {
-            if (isAdmin) {
-                Icon(
+            when {
+                isAdmin -> Icon(
                     imageVector = Icons.Filled.SupportAgent,
                     contentDescription = "إدارة صلاتي",
                     tint = WarmGoldGlow,
                     modifier = Modifier.size(sizeDp * 0.56f)
                 )
-            } else {
-                Text(
+                cleanPhoto != null -> AsyncImage(
+                    model = cleanPhoto,
+                    contentDescription = name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape)
+                )
+                else -> Text(
                     text = initial,
                     style = MaterialTheme.typography.labelLarge,
                     fontSize = (sizeDp.value * 0.42f).sp,

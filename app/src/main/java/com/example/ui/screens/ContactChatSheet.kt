@@ -30,17 +30,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
@@ -95,6 +99,7 @@ import com.example.auth.onGoogleSignInClicked
 import com.example.data.ServerConfigDoc
 import com.example.data.ServerConfigRepository
 import com.example.data.SupportChatRepository
+import com.example.data.SupportThreadDoc
 import com.example.domain.model.AppLanguage
 import com.example.ui.components.VerifiedAdminBadge
 import com.example.ui.i18n.LocalAppLanguage
@@ -185,6 +190,13 @@ fun ContactChatSheet(
     val isCloudMode = currentUser != null && repo != null
 
     val messages = remember { mutableStateListOf<SupportChatMessage>() }
+    var conversations by remember { mutableStateOf<List<SupportThreadDoc>>(emptyList()) }
+    var activeConversationId by remember { mutableStateOf<String?>(null) }
+    val activeConversation = remember(conversations, activeConversationId) {
+        conversations.firstOrNull { it.id == activeConversationId }
+    }
+    val isConversationClosed = activeConversation?.isClosed() == true
+
     var inputText by remember { mutableStateOf("") }
     var pendingMediaPath by remember { mutableStateOf<String?>(null) }
     var pendingMediaKind by remember { mutableStateOf(ChatMediaKind.NONE) }
@@ -198,13 +210,33 @@ fun ContactChatSheet(
     var previewImageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var previewVideoPath by remember { mutableStateOf<String?>(null) }
 
-    // Switch between live Firestore messages (when signed in) and local fallback (when signed out)
-    LaunchedEffect(currentUser?.uid, lang) {
-        statusError = null
+    // Stream all conversations owned strictly by this user (most recent first)
+    LaunchedEffect(currentUser?.uid, repo) {
         val uid = currentUser?.uid
         if (uid != null && repo != null) {
-            scope.launch { repo.markRepliesReadByUser() }
-            repo.observeThreadMessages(uid)
+            repo.observeUserConversations(uid)
+                .catch { }
+                .collect { list ->
+                    conversations = list
+                    if (activeConversationId == null) {
+                        val openFirst = list.firstOrNull { !it.isClosed() }
+                        activeConversationId = openFirst?.id ?: list.firstOrNull()?.id ?: repo.newConversationId(uid)
+                    }
+                }
+        } else {
+            conversations = emptyList()
+            activeConversationId = null
+        }
+    }
+
+    // Stream messages for the currently selected conversation ID
+    LaunchedEffect(currentUser?.uid, activeConversationId, lang) {
+        statusError = null
+        val uid = currentUser?.uid
+        val convId = activeConversationId
+        if (uid != null && repo != null && !convId.isNullOrBlank()) {
+            scope.launch { repo.markRepliesReadByUser(convId) }
+            repo.observeThreadMessages(convId)
                 .catch {
                     statusError = if (lang == AppLanguage.ENGLISH) {
                         "Unable to sync messages right now. Please try again."
@@ -249,7 +281,7 @@ fun ContactChatSheet(
                         listState.scrollToItem(messages.lastIndex)
                     }
                     if (docs.any { it.senderRole == "ADMIN" }) {
-                        repo.markRepliesReadByUser()
+                        repo.markRepliesReadByUser(convId)
                     }
                 }
         } else {
@@ -287,16 +319,19 @@ fun ContactChatSheet(
         val trimmed = inputText.trim()
         val media = pendingMediaPath
         val kind = pendingMediaKind
-        if (!isSending && (trimmed.isNotEmpty() || media != null)) {
+        val uid = currentUser?.uid
+        if (!isSending && !isConversationClosed && (trimmed.isNotEmpty() || media != null)) {
             statusError = null
-            if (!isCloudMode || repo == null) {
+            if (!isCloudMode || repo == null || uid == null) {
                 statusError = if (lang == AppLanguage.ENGLISH) {
-                    "Please sign in with Google first to send a support message."
+                    "Please sign in first to send a support message."
                 } else {
-                    "يجب تسجيل الدخول بحساب جوجل أولاً لإرسال رسالة للمساعدة."
+                    "يجب تسجيل الدخول أولاً لإرسال رسالة للدعم الفني."
                 }
             } else {
                 isSending = true
+                val targetConvId = activeConversationId ?: repo.newConversationId(uid)
+                activeConversationId = targetConvId
                 scope.launch {
                     val fileObj = media?.let { File(it) }
                     val b64 = if (kind == ChatMediaKind.IMAGE && fileObj != null && fileObj.exists()) {
@@ -304,21 +339,22 @@ fun ContactChatSheet(
                     } else {
                         null
                     }
-                    val savedName = currentUser?.uid?.let { ProfileNameStore.getSavedName(context, it) }
+                    val savedName = ProfileNameStore.getSavedName(context, uid)
                     val result = repo.sendUserMessage(
                         text = trimmed,
                         mediaKind = kind.name,
                         mediaPreviewBase64 = b64,
                         mediaFileName = fileObj?.name,
-                        overrideName = savedName
+                        overrideName = savedName,
+                        conversationId = targetConvId
                     )
                     isSending = false
-                    if (result.isSuccess) {
+                    result.onSuccess {
                         inputText = ""
                         pendingMediaPath = null
                         pendingMediaKind = ChatMediaKind.NONE
-                    } else {
-                        statusError = if (lang == AppLanguage.ENGLISH) {
+                    }.onFailure { err ->
+                        statusError = err.localizedMessage ?: if (lang == AppLanguage.ENGLISH) {
                             "Failed to send message. Check your connection and try again."
                         } else {
                             "تعذّر إرسال الرسالة، تأكد من الاتصال وحاول مجدداً."
@@ -338,7 +374,9 @@ fun ContactChatSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 320.dp, max = 540.dp)
+                .navigationBarsPadding()
+                .imePadding()
+                .heightIn(min = 340.dp, max = 560.dp)
                 .padding(bottom = 8.dp)
         ) {
             // Header
@@ -369,7 +407,7 @@ fun ContactChatSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = tr("تواصل معنا", "Contact Us"),
+                            text = tr("الدعم الفني", "Support"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -383,30 +421,39 @@ fun ContactChatSheet(
                             )
                         }
                     }
-                    val waitingForReplyHeader = isCloudMode &&
+                    val convStatus = activeConversation?.effectiveStatus()
+                    val waitingForReplyHeader = isCloudMode && !isConversationClosed &&
                         messages.any { it.isFromUser } &&
                         messages.lastOrNull()?.isFromUser == true
                     Text(
                         text = when {
                             !isCloudMode -> tr(
-                                "يتطلب تسجيل الدخول بحساب جوجل لإرسال الرسائل",
-                                "Google sign-in required to contact support"
+                                "يتطلب تسجيل الدخول للتواصل مع الدعم الفني",
+                                "Sign-in required to contact support"
+                            )
+                            isConversationClosed -> tr(
+                                "الحالة: مغلقة · يمكنك فتح محادثة جديدة",
+                                "Status: Closed · Start a new conversation"
                             )
                             isSending -> tr("جارٍ إرسال رسالتك...", "Sending your message...")
-                            waitingForReplyHeader -> tr(
-                                "في انتظار رد إدارة صلاتي...",
-                                "Waiting for Salati Support reply..."
+                            waitingForReplyHeader || convStatus == SupportThreadDoc.STATUS_WAITING -> tr(
+                                "الحالة: بانتظار رد فريق الدعم...",
+                                "Status: Waiting for support reply..."
+                            )
+                            convStatus == SupportThreadDoc.STATUS_REPLIED -> tr(
+                                "الحالة: تم الرد من فريق الدعم",
+                                "Status: Replied by support"
                             )
                             else -> tr(
-                                "متصل مباشرة مع الإدارة — يمكنك إرسال صور وفيديوهات",
-                                "Connected live — replies appear right here"
+                                "محادثة مباشرة ومستقلة مع فريق الدعم الفني",
+                                "Private live chat with support team"
                             )
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (waitingForReplyHeader || isSending) {
-                            WarmGoldGlow
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        color = when {
+                            isConversationClosed -> MaterialTheme.colorScheme.error
+                            waitingForReplyHeader || isSending -> WarmGoldGlow
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
                 }
@@ -612,8 +659,104 @@ fun ContactChatSheet(
                 }
             } else {
 
+            // Multi-conversation selector strip + New Conversation button
+            if (isCloudMode && currentUser != null && repo != null) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item(key = "new_conversation_chip") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(50.dp),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(50.dp))
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                    RoundedCornerShape(50.dp)
+                                )
+                                .clickable {
+                                    activeConversationId = repo.newConversationId(currentUser!!.uid)
+                                    messages.clear()
+                                    pendingMediaPath = null
+                                    pendingMediaKind = ChatMediaKind.NONE
+                                    inputText = ""
+                                }
+                                .testTag("contact_new_conversation_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = tr("محادثة جديدة", "New chat"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                    items(conversations, key = { it.id }) { conv ->
+                        val isSelected = conv.id == activeConversationId
+                        val convClosed = conv.isClosed()
+                        val badgeColor = when {
+                            convClosed -> MaterialTheme.colorScheme.error
+                            conv.effectiveUnreadUserCount() > 0 -> Color(0xFFE53935)
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                        Surface(
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(50.dp),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(50.dp))
+                                .border(
+                                    width = if (isSelected) 1.2.dp else 0.6.dp,
+                                    color = if (isSelected) badgeColor else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(50.dp)
+                                )
+                                .clickable { activeConversationId = conv.id }
+                                .testTag("contact_conv_chip_${conv.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(badgeColor)
+                                )
+                                Text(
+                                    text = conv.lastMessage.take(16).ifBlank { tr("محادثة", "Chat") } +
+                                        if (convClosed) tr(" (مغلقة)", " (Closed)") else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Messages list
-            val isWaitingForAdminReply = messages.any { it.isFromUser } &&
+            val isWaitingForAdminReply = !isConversationClosed && messages.any { it.isFromUser } &&
                 messages.lastOrNull()?.isFromUser == true
             LaunchedEffect(messages.size, isSending, isWaitingForAdminReply) {
                 val extra = (if (isWaitingForAdminReply || isSending) 1 else 0)
@@ -735,80 +878,139 @@ fun ContactChatSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Composer bar
-            val canSend = !isSending && (inputText.isNotBlank() || pendingMediaPath != null)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = {
-                        mediaPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                        )
-                    },
-                    enabled = !isSending,
-                    modifier = Modifier.testTag("contact_attach_media_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AddPhotoAlternate,
-                        contentDescription = tr("رفع صورة أو فيديو", "Attach photo or video"),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { if (it.length <= 1000) inputText = it },
-                    placeholder = {
-                        Text(
-                            text = tr("اكتب رسالتك هنا...", "Write your message..."),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    },
-                    enabled = !isSending,
-                    maxLines = 3,
-                    shape = RoundedCornerShape(22.dp),
+            if (isConversationClosed && currentUser != null && repo != null) {
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("contact_message_input")
-                )
-
-                Spacer(Modifier.width(6.dp))
-
-                Surface(
-                    color = if (canSend) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = canSend) { sendMessage() }
-                        .testTag("contact_send_button")
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isSending) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("contact_conversation_closed_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = tr("إرسال", "Send"),
-                                tint = if (canSend) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(20.dp)
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
                             )
+                            Text(
+                                text = tr(
+                                    "تم إنهاء هذه المحادثة من قِبل فريق الدعم الفني. يمكنك بدء محادثة جديدة للتواصل.",
+                                    "This conversation was closed by support. Start a new conversation to message us."
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            activeConversationId = repo.newConversationId(currentUser!!.uid)
+                            messages.clear()
+                            pendingMediaPath = null
+                            pendingMediaKind = ChatMediaKind.NONE
+                            inputText = ""
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("contact_start_new_after_close_button")
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = tr("بدء محادثة جديدة", "Start New Conversation"),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            } else {
+                // Composer bar
+                val canSend = !isSending && (inputText.isNotBlank() || pendingMediaPath != null)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = {
+                            mediaPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
+                        enabled = !isSending,
+                        modifier = Modifier.testTag("contact_attach_media_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AddPhotoAlternate,
+                            contentDescription = tr("رفع صورة أو فيديو", "Attach photo or video"),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { if (it.length <= 1000) inputText = it },
+                        placeholder = {
+                            Text(
+                                text = tr("اكتب رسالتك هنا...", "Write your message..."),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        },
+                        enabled = !isSending,
+                        maxLines = 3,
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("contact_message_input")
+                    )
+
+                    Spacer(Modifier.width(6.dp))
+
+                    Surface(
+                        color = if (canSend) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = canSend) { sendMessage() }
+                            .testTag("contact_send_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isSending) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = tr("إرسال", "Send"),
+                                    tint = if (canSend) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }

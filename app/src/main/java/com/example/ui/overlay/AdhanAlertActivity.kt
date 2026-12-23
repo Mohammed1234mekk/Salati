@@ -1,6 +1,9 @@
 package com.example.ui.overlay
 
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -32,6 +35,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -63,17 +68,47 @@ import com.example.ui.theme.SoftCream
 import com.example.ui.theme.WarmGoldGlow
 
 class AdhanAlertActivity : ComponentActivity() {
+    private var activePrayerType by mutableStateOf(PrayerType.FAJR)
+    private var activeMuezzinId by mutableStateOf("alafasy")
+
+    private fun wakeAndShowOverLockScreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+            )
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun applyIntentExtras(intent: Intent?) {
+        val prayerName = intent?.getStringExtra(AlarmScheduler.EXTRA_PRAYER_TYPE)
+        activePrayerType = enumValues<PrayerType>().firstOrNull { it.name == prayerName }
+            ?: PrayerType.FAJR
+        activeMuezzinId = intent?.getStringExtra(AlarmScheduler.EXTRA_MUEZZIN_ID) ?: "alafasy"
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        wakeAndShowOverLockScreen()
+        applyIntentExtras(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        wakeAndShowOverLockScreen()
         enableEdgeToEdge()
-
-        val prayerName = intent.getStringExtra(AlarmScheduler.EXTRA_PRAYER_TYPE)
-        val prayerType = enumValues<PrayerType>().firstOrNull { it.name == prayerName }
-            ?: PrayerType.FAJR
-        val muezzinId = intent.getStringExtra(AlarmScheduler.EXTRA_MUEZZIN_ID) ?: "alafasy"
-        val voice = AudioCatalog.findMuezzin(muezzinId)
+        applyIntentExtras(intent)
 
         setContent {
+            val prayerType = activePrayerType
+            val voice = AudioCatalog.findMuezzin(activeMuezzinId)
             val prefs by androidx.compose.runtime.remember {
                 LocalPreferencesStore(applicationContext).preferencesFlow
             }.collectAsStateWithLifecycle(initialValue = UserPreferences())

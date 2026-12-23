@@ -31,6 +31,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 
 @Keep
@@ -40,14 +41,50 @@ data class SupportThreadDoc(
     val userId: String = "",
     val userName: String = "",
     val userEmail: String = "",
+    val userPhone: String = "",
+    val userPhotoUrl: String? = null,
     val lastMessage: String = "",
     val lastMediaKind: String = "NONE",
     val lastSenderRole: String = "USER",
     val hasUnreadForAdmin: Boolean = false,
     val hasUnreadForUser: Boolean = false,
+    val unreadCountForAdmin: Long = 0L,
+    val unreadCountForUser: Long = 0L,
+    val status: String = STATUS_OPEN,
+    val assignedAdminUid: String = "",
+    val assignedAdminName: String = "",
+    val closedAt: Timestamp? = null,
+    val closedByUid: String = "",
+    val closedByName: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
-)
+) {
+    fun effectiveStatus(): String = when (status.uppercase()) {
+        STATUS_CLOSED -> STATUS_CLOSED
+        STATUS_REPLIED -> STATUS_REPLIED
+        STATUS_WAITING -> STATUS_WAITING
+        else -> if (lastSenderRole == "ADMIN") STATUS_REPLIED else if (hasUnreadForAdmin) STATUS_WAITING else STATUS_OPEN
+    }
+
+    fun isClosed(): Boolean = effectiveStatus() == STATUS_CLOSED
+
+    fun effectiveUnreadAdminCount(): Int =
+        if (unreadCountForAdmin > 0L) unreadCountForAdmin.toInt()
+        else if (hasUnreadForAdmin) 1
+        else 0
+
+    fun effectiveUnreadUserCount(): Int =
+        if (unreadCountForUser > 0L) unreadCountForUser.toInt()
+        else if (hasUnreadForUser) 1
+        else 0
+
+    companion object {
+        const val STATUS_OPEN = "OPEN"
+        const val STATUS_WAITING = "WAITING"
+        const val STATUS_REPLIED = "REPLIED"
+        const val STATUS_CLOSED = "CLOSED"
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -71,6 +108,9 @@ data class AdminMemberDoc(
     val phone: String = "",
     val photoUrl: String? = null,
     val suspended: Boolean = false,
+    val accountCreated: Boolean = false,
+    val activatedUid: String = "",
+    val firstSignInAt: Timestamp? = null,
     val addedByUid: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
@@ -176,13 +216,49 @@ class SupportChatRepository(
         )
     }
 
+    fun observeUserConversations(userId: String): Flow<List<SupportThreadDoc>> = flow {
+        val uid = requireUserId()
+        val path = "supportThreads"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("userId", userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(
+                            SupportThreadDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }.sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    val toLog = fsError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun newConversationId(userId: String): String {
+        val cleanUid = userId.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(40)
+        val rand = UUID.randomUUID().toString().replace("-", "").take(12)
+        return "conv_${cleanUid}_$rand"
+    }
+
     suspend fun sendUserMessage(
         text: String,
         mediaKind: String,
         mediaPreviewBase64: String? = null,
         mediaFileName: String? = null,
-        overrideName: String? = null
-    ): Result<Unit> {
+        overrideName: String? = null,
+        conversationId: String? = null
+    ): Result<String> {
         var path = "supportThreads"
         return try {
             val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
@@ -191,7 +267,8 @@ class SupportChatRepository(
             val safeKind = mediaKind.takeIf { it in listOf("NONE", "IMAGE", "VIDEO") } ?: "NONE"
             require(safeText.isNotEmpty() || safeKind != "NONE") { "Empty message" }
 
-            val threadRef = db.collection("supportThreads").document(uid)
+            val targetId = conversationId?.takeIf { it.isNotBlank() } ?: uid
+            val threadRef = db.collection("supportThreads").document(targetId)
             val msgId = "m_${UUID.randomUUID().toString().replace("-", "").take(18)}"
             val msgRef = threadRef.collection("messages").document(msgId)
             path = msgRef.path
@@ -201,6 +278,10 @@ class SupportChatRepository(
                 ?: user.email?.substringBefore("@")
                 ?: "مستخدم صلاتي").take(100)
             val safeEmail = user.email.orEmpty().take(160)
+            val safePhone = user.phoneNumber.orEmpty().trim()
+                .takeIf { it.matches(Regex("^\\+?[0-9\\s\\-]{7,24}$")) }.orEmpty()
+            val safePhoto = user.photoUrl?.toString()?.trim()
+                ?.takeIf { it.startsWith("https://") && it.length <= 500 }.orEmpty()
             val preview = safeText.ifBlank {
                 when (safeKind) {
                     "IMAGE" -> "📷 صورة مرفقة"
@@ -211,30 +292,44 @@ class SupportChatRepository(
 
             val existing = threadRef.get().await()
             if (!existing.exists()) {
-                threadRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "userName" to safeName,
-                        "userEmail" to safeEmail,
-                        "lastMessage" to preview,
-                        "lastMediaKind" to safeKind,
-                        "lastSenderRole" to "USER",
-                        "hasUnreadForAdmin" to true,
-                        "hasUnreadForUser" to false,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val payload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "userName" to safeName,
+                    "userEmail" to safeEmail,
+                    "userPhone" to safePhone,
+                    "userPhotoUrl" to safePhoto,
+                    "lastMessage" to preview,
+                    "lastMediaKind" to safeKind,
+                    "lastSenderRole" to "USER",
+                    "hasUnreadForAdmin" to true,
+                    "hasUnreadForUser" to false,
+                    "unreadCountForAdmin" to 1L,
+                    "unreadCountForUser" to 0L,
+                    "status" to SupportThreadDoc.STATUS_WAITING,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                threadRef.set(payload).await()
             } else {
+                if (existing.getString("status") == SupportThreadDoc.STATUS_CLOSED) {
+                    throw IllegalStateException("تم إنهاء هذه المحادثة. افتح محادثة جديدة للتواصل مع الدعم.")
+                }
+                val prevUnread = existing.getLong("unreadCountForAdmin")
+                    ?: if (existing.getBoolean("hasUnreadForAdmin") == true) 1L else 0L
                 threadRef.update(
                     mapOf(
                         "userName" to safeName,
                         "userEmail" to safeEmail,
+                        "userPhone" to safePhone,
+                        "userPhotoUrl" to safePhoto,
                         "lastMessage" to preview,
                         "lastMediaKind" to safeKind,
                         "lastSenderRole" to "USER",
                         "hasUnreadForAdmin" to true,
                         "hasUnreadForUser" to false,
+                        "unreadCountForAdmin" to (prevUnread + 1L).coerceAtMost(9999L),
+                        "unreadCountForUser" to 0L,
+                        "status" to SupportThreadDoc.STATUS_WAITING,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -254,7 +349,7 @@ class SupportChatRepository(
                 msgPayload["mediaFileName"] = mediaFileName.take(120)
             }
             msgRef.set(msgPayload).await()
-            Result.success(Unit)
+            Result.success(targetId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -263,17 +358,19 @@ class SupportChatRepository(
         }
     }
 
-    suspend fun markRepliesReadByUser(): Result<Unit> {
+    suspend fun markRepliesReadByUser(conversationId: String? = null): Result<Unit> {
         var path = "supportThreads"
         return try {
             val uid = requireUserId()
-            val threadRef = db.collection("supportThreads").document(uid)
+            val targetId = conversationId?.takeIf { it.isNotBlank() } ?: uid
+            val threadRef = db.collection("supportThreads").document(targetId)
             path = threadRef.path
             val snap = threadRef.get().await()
-            if (snap.exists() && snap.getBoolean("hasUnreadForUser") == true) {
+            if (snap.exists() && (snap.getBoolean("hasUnreadForUser") == true || (snap.getLong("unreadCountForUser") ?: 0L) > 0L)) {
                 threadRef.update(
                     mapOf(
                         "hasUnreadForUser" to false,
+                        "unreadCountForUser" to 0L,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -293,10 +390,11 @@ class SupportChatRepository(
             requireUserId()
             val threadRef = db.collection("supportThreads").document(threadId)
             val snap = threadRef.get().await()
-            if (snap.exists() && snap.getBoolean("hasUnreadForAdmin") == true) {
+            if (snap.exists() && (snap.getBoolean("hasUnreadForAdmin") == true || (snap.getLong("unreadCountForAdmin") ?: 0L) > 0L)) {
                 threadRef.update(
                     mapOf(
                         "hasUnreadForAdmin" to false,
+                        "unreadCountForAdmin" to 0L,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -312,15 +410,25 @@ class SupportChatRepository(
 
     suspend fun sendAdminReply(
         threadId: String,
-        text: String
+        text: String,
+        adminName: String = ""
     ): Result<Unit> {
         var path = "supportThreads/$threadId/messages"
         return try {
-            val adminUid = requireUserId()
+            val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
+            val adminUid = user.uid
             val safeText = text.trim().take(1000)
             require(safeText.isNotEmpty()) { "Empty reply" }
 
             val threadRef = db.collection("supportThreads").document(threadId)
+            val threadSnap = threadRef.get().await()
+            val currentAssignedUid = threadSnap.getString("assignedAdminUid").orEmpty()
+            val prevUserUnread = threadSnap.getLong("unreadCountForUser")
+                ?: if (threadSnap.getBoolean("hasUnreadForUser") == true) 1L else 0L
+            val safeAdminName = adminName.trim().ifBlank {
+                user.displayName?.trim().orEmpty().ifBlank { "إدارة صلاتي" }
+            }.take(80)
+
             val msgId = "r_${UUID.randomUUID().toString().replace("-", "").take(18)}"
             val msgRef = threadRef.collection("messages").document(msgId)
             path = msgRef.path
@@ -335,22 +443,58 @@ class SupportChatRepository(
                 )
             ).await()
 
-            threadRef.update(
-                mapOf(
-                    "lastMessage" to safeText.take(500),
-                    "lastMediaKind" to "NONE",
-                    "lastSenderRole" to "ADMIN",
-                    "hasUnreadForAdmin" to false,
-                    "hasUnreadForUser" to true,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val updates = mutableMapOf<String, Any>(
+                "lastMessage" to safeText.take(500),
+                "lastMediaKind" to "NONE",
+                "lastSenderRole" to "ADMIN",
+                "hasUnreadForAdmin" to false,
+                "hasUnreadForUser" to true,
+                "unreadCountForAdmin" to 0L,
+                "unreadCountForUser" to (prevUserUnread + 1L).coerceAtMost(9999L),
+                "status" to SupportThreadDoc.STATUS_REPLIED,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (currentAssignedUid.isBlank()) {
+                updates["assignedAdminUid"] = adminUid
+                updates["assignedAdminName"] = safeAdminName
+            }
+            threadRef.update(updates).await()
 
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun endConversation(
+        threadId: String,
+        adminName: String = ""
+    ): Result<Unit> {
+        val path = "supportThreads/$threadId"
+        return try {
+            val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
+            val safeAdminName = adminName.trim().ifBlank {
+                user.displayName?.trim().orEmpty().ifBlank { "إدارة صلاتي" }
+            }.take(80)
+            db.collection("supportThreads").document(threadId).update(
+                mapOf(
+                    "status" to SupportThreadDoc.STATUS_CLOSED,
+                    "hasUnreadForAdmin" to false,
+                    "unreadCountForAdmin" to 0L,
+                    "closedAt" to FieldValue.serverTimestamp(),
+                    "closedByUid" to user.uid,
+                    "closedByName" to safeAdminName,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -417,6 +561,10 @@ class SupportChatRepository(
                 }
             } else {
                 false
+            }
+
+            if (!isOwnerOnServer && email.isNotBlank() && email != PRIMARY_OWNER_EMAIL.lowercase()) {
+                runCatching { recordSelfAdminActivation(refreshedUser.uid, email) }
             }
 
             AdminAccessCheck.VerifiedAdmin(isPrimaryOwner = isOwnerOnServer)
@@ -488,6 +636,63 @@ class SupportChatRepository(
         )
     }
 
+    /**
+     * Privacy-safe SHA-256 lookup against /approvedAdminEmails/{emailHash}.
+     * Exposes zero PII prior to authentication.
+     */
+    suspend fun isEmailPreApproved(rawEmail: String): Result<Boolean> {
+        val email = rawEmail.trim().lowercase()
+        if (!email.matches(Regex("^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"))) {
+            return Result.failure(IllegalArgumentException("أدخل بريداً إلكترونياً صحيحاً."))
+        }
+        if (email == PRIMARY_OWNER_EMAIL.lowercase()) return Result.success(true)
+        return try {
+            val hash = sha256Hex(email)
+            val snap = db.collection("approvedAdminEmails").document(hash).get(Source.SERVER).await()
+            Result.success(snap.exists() && snap.getBoolean("active") == true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun recordSelfAdminActivation(uid: String, email: String) {
+        val ref = db.collection("admins").document(email)
+        val snap = ref.get(Source.SERVER).await()
+        if (!snap.exists() || snap.getBoolean("suspended") == true) return
+        val user = auth.currentUser ?: return
+        val updates = mutableMapOf<String, Any>(
+            "accountCreated" to true,
+            "activatedUid" to uid,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (snap.getTimestamp("firstSignInAt") == null) {
+            updates["firstSignInAt"] = FieldValue.serverTimestamp()
+        }
+        val cleanPhoto = user.photoUrl?.toString()?.trim()
+            ?.takeIf { it.startsWith("https://") && it.length <= 500 }
+        if (!cleanPhoto.isNullOrBlank()) {
+            updates["photoUrl"] = cleanPhoto
+        }
+        val existingName = snap.getString("displayName").orEmpty()
+        val authName = user.displayName?.trim()?.take(80).orEmpty()
+        if (existingName.isBlank() && authName.isNotBlank()) {
+            updates["displayName"] = authName
+        }
+        ref.update(updates).await()
+    }
+
+    private suspend fun syncApprovedEmailHash(email: String, active: Boolean) {
+        val hash = sha256Hex(email)
+        db.collection("approvedAdminEmails").document(hash).set(
+            mapOf(
+                "active" to active,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+    }
+
     suspend fun addOrUpdateAdmin(
         displayName: String,
         rawEmail: String,
@@ -499,7 +704,7 @@ class SupportChatRepository(
         val path = "admins/$email"
         return try {
             val ownerUid = requirePrimaryOwner()
-            val cleanName = displayName.trim().take(80)
+            val cleanName = displayName.trim().take(80).ifBlank { email.substringBefore("@") }
             val cleanPhone = rawPhone.trim().replace(Regex("\\s+"), " ")
             val cleanPhoto = photoUrl?.trim().orEmpty()
                 .takeIf { it.startsWith("https://") && it.length <= 500 }.orEmpty()
@@ -518,6 +723,7 @@ class SupportChatRepository(
                         "phone" to cleanPhone,
                         "photoUrl" to cleanPhoto,
                         "suspended" to suspended,
+                        "accountCreated" to false,
                         "addedByUid" to ownerUid,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -533,6 +739,67 @@ class SupportChatRepository(
                 if (cleanPhoto.isNotEmpty()) updates["photoUrl"] = cleanPhoto
                 ref.update(updates).await()
             }
+            syncApprovedEmailHash(email, active = !suspended)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateApprovedAdminEmail(
+        oldRawEmail: String,
+        newRawEmail: String,
+        displayName: String,
+        rawPhone: String
+    ): Result<Unit> {
+        val oldEmail = oldRawEmail.trim().lowercase()
+        val newEmail = newRawEmail.trim().lowercase()
+        val path = "admins/$newEmail"
+        return try {
+            val ownerUid = requirePrimaryOwner()
+            require(newEmail.matches(Regex("^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"))) { "بريد إلكتروني غير صحيح" }
+            require(oldEmail != PRIMARY_OWNER_EMAIL.lowercase() && newEmail != PRIMARY_OWNER_EMAIL.lowercase()) {
+                "لا يمكن تعديل بريد المالك الأساسي"
+            }
+            val cleanName = displayName.trim().take(80).ifBlank { newEmail.substringBefore("@") }
+            val cleanPhone = rawPhone.trim().replace(Regex("\\s+"), " ")
+            require(cleanPhone.isEmpty() || cleanPhone.matches(Regex("^\\+?[0-9\\s\\-]{7,24}$"))) { "رقم هاتف غير صحيح" }
+
+            val oldRef = db.collection("admins").document(oldEmail)
+            val oldSnap = oldRef.get().await()
+            if (!oldSnap.exists()) throw IllegalStateException("البريد الإلكتروني غير موجود")
+
+            if (oldEmail == newEmail) {
+                oldRef.update(
+                    mapOf(
+                        "displayName" to cleanName,
+                        "phone" to cleanPhone,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                return Result.success(Unit)
+            }
+
+            val suspended = oldSnap.getBoolean("suspended") == true
+            val photoUrl = oldSnap.getString("photoUrl").orEmpty()
+            val payload = mutableMapOf<String, Any>(
+                "email" to newEmail,
+                "displayName" to cleanName,
+                "phone" to cleanPhone,
+                "photoUrl" to photoUrl,
+                "suspended" to suspended,
+                "accountCreated" to false,
+                "addedByUid" to ownerUid,
+                "createdAt" to (oldSnap.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("admins").document(newEmail).set(payload).await()
+            syncApprovedEmailHash(newEmail, active = !suspended)
+            oldRef.delete().await()
+            db.collection("approvedAdminEmails").document(sha256Hex(oldEmail)).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -558,6 +825,7 @@ class SupportChatRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            syncApprovedEmailHash(email, active = !suspended)
             val targetUid = if (!requestUserId.isNullOrBlank()) {
                 requestUserId
             } else {
@@ -594,8 +862,12 @@ class SupportChatRepository(
         val path = "admins/$email"
         return try {
             requirePrimaryOwner()
-            db.collection("admins").document(email).delete().await()
-            val targetUid = findAdminRequestUidByEmail(email)
+            val adminRef = db.collection("admins").document(email)
+            val existing = adminRef.get().await()
+            val activatedUid = existing.getString("activatedUid")
+            adminRef.delete().await()
+            db.collection("approvedAdminEmails").document(sha256Hex(email)).delete().await()
+            val targetUid = activatedUid?.takeIf { it.isNotBlank() } ?: findAdminRequestUidByEmail(email)
             if (!targetUid.isNullOrBlank()) {
                 revokeVerifiedBadge(targetUid)
             }
@@ -933,6 +1205,12 @@ class SupportChatRepository(
 
     companion object {
         const val PRIMARY_OWNER_EMAIL = "mohammedemad14112012@gmail.com"
+
+        fun sha256Hex(raw: String): String {
+            val normalized = raw.trim().lowercase()
+            val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
         /**
          * Compresses an image file down to a small JPEG thumbnail (<= ~180 KB base64)
          * so it can be delivered directly to the owner's Admin Inbox via Firestore.

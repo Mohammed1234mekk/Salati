@@ -46,6 +46,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -72,8 +73,10 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.AdminMemberDoc
 import com.example.data.AdminRequestDoc
+import com.example.data.PasswordResetRequestDoc
 import com.example.data.PresenceDoc
 import com.example.data.PresenceMonitoringRepository
+import com.example.data.SecurityAuditLogDoc
 import com.example.data.UserDirectoryDoc
 import com.example.ui.theme.SuccessJade
 import com.example.ui.theme.VerifiedBlue
@@ -126,6 +129,15 @@ fun OwnerMonitoringPanel(
     onApproveRequest: (AdminRequestDoc) -> Unit,
     onRejectRequest: (AdminRequestDoc) -> Unit,
     onToggleAdminSuspended: (email: String, suspended: Boolean, requestUserId: String?) -> Unit,
+    passwordResetRequests: List<PasswordResetRequestDoc> = emptyList(),
+    securityAuditLogs: List<SecurityAuditLogDoc> = emptyList(),
+    isResetBusy: Boolean = false,
+    resetErrorMsg: String? = null,
+    onApprovePasswordReset: (PasswordResetRequestDoc) -> Unit = {},
+    onRejectPasswordReset: (PasswordResetRequestDoc, String) -> Unit = { _, _ -> },
+    onAddApprovedEmail: (displayName: String, email: String, phone: String) -> Unit = { _, _, _ -> },
+    onEditApprovedEmail: (oldEmail: String, newEmail: String, displayName: String, phone: String) -> Unit = { _, _, _, _ -> },
+    onDeleteApprovedEmail: (email: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -251,6 +263,9 @@ fun OwnerMonitoringPanel(
     val onlineAdminsCount = adminItems.count { it.isOnline }
     val offlineAdminsCount = adminItems.count { !it.isOnline && !it.suspended }
     val pendingRequestsCount = allRequests.count { it.status == "PENDING" }
+    val pendingResetCount = passwordResetRequests.count {
+        it.effectiveStatus(nowMillis) == PasswordResetRequestDoc.STATUS_PENDING
+    }
     val suspendedAdminsCount = cloudAdmins.count { it.suspended }
 
     val startOfToday = remember(nowMillis / 60_000L) {
@@ -273,8 +288,9 @@ fun OwnerMonitoringPanel(
 
     Column(modifier = modifier.fillMaxSize()) {
         // Dedicated Owner-only sub-navigation
-        TabRow(
+        ScrollableTabRow(
             selectedTabIndex = subTab,
+            edgePadding = 8.dp,
             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
         ) {
             Tab(
@@ -300,6 +316,30 @@ fun OwnerMonitoringPanel(
                 onClick = { subTab = 2 },
                 text = { Text("المستخدمون ($totalUsersCount)", maxLines = 1, style = MaterialTheme.typography.labelMedium) },
                 modifier = Modifier.testTag("monitor_subtab_users")
+            )
+            Tab(
+                selected = subTab == 3,
+                onClick = { subTab = 3 },
+                text = {
+                    Text(
+                        text = if (pendingResetCount > 0) "المرور ($pendingResetCount)" else "المرور",
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                },
+                modifier = Modifier.testTag("monitor_subtab_password_resets")
+            )
+            Tab(
+                selected = subTab == 4,
+                onClick = { subTab = 4 },
+                text = {
+                    Text(
+                        text = "الإيميلات (${cloudAdmins.size})",
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                },
+                modifier = Modifier.testTag("monitor_subtab_admin_emails")
             )
         }
 
@@ -589,6 +629,28 @@ fun OwnerMonitoringPanel(
                     }
                 }
             }
+            3 -> OwnerPasswordResetPanel(
+                requests = passwordResetRequests,
+                auditLogs = securityAuditLogs,
+                cloudAdmins = cloudAdmins,
+                allAdminRequests = allRequests,
+                isBusy = isResetBusy,
+                errorMsg = resetErrorMsg,
+                onApprove = onApprovePasswordReset,
+                onReject = onRejectPasswordReset,
+                modifier = Modifier.weight(1f)
+            )
+            4 -> OwnerAdminEmailsPanel(
+                cloudAdmins = cloudAdmins,
+                isActionBusy = isActionBusy,
+                onAddEmail = onAddApprovedEmail,
+                onEditEmail = onEditApprovedEmail,
+                onDeleteEmail = onDeleteApprovedEmail,
+                onToggleSuspended = { email, suspended ->
+                    onToggleAdminSuspended(email, suspended, reqByEmail[email.trim().lowercase()]?.userId)
+                },
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 

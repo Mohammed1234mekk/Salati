@@ -349,7 +349,7 @@ fun AdminServerPanel(
                         HorizontalDivider()
                         ServerToggleRow(
                             title = "وضع الصيانة",
-                            subtitle = "يُظهر تنبيهاً للمستخدمين أعلى الصفحة الرئيسية",
+                            subtitle = "يُقفل التطبيق الأصلي مؤقتاً برسالة صيانة تظهر لجميع المستخدمين فوراً",
                             checked = currentConfig.isMaintenanceMode,
                             enabled = !isSaving,
                             testTag = "server_toggle_maintenance",
@@ -361,7 +361,7 @@ fun AdminServerPanel(
                                             "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
                                         }
                                     ),
-                                    if (enabled) "تم تفعيل وضع الصيانة" else "تم إيقاف وضع الصيانة"
+                                    if (enabled) "تم تفعيل وضع الصيانة وإظهار شاشة الصيانة للمستخدمين" else "تم إيقاف وضع الصيانة وعاد التطبيق للعمل"
                                 )
                             }
                         )
@@ -371,10 +371,33 @@ fun AdminServerPanel(
                                 value = maintenanceMsgInput,
                                 onValueChange = { if (it.length <= 400) maintenanceMsgInput = it },
                                 label = { Text("رسالة الصيانة") },
-                                maxLines = 2,
+                                maxLines = 3,
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("server_maintenance_message_input")
                             )
+                            Button(
+                                onClick = {
+                                    saveConfig(
+                                        currentConfig.copy(
+                                            isMaintenanceMode = true,
+                                            maintenanceMessage = maintenanceMsgInput.trim().ifBlank {
+                                                "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
+                                            }
+                                        ),
+                                        "تم تحديث رسالة الصيانة بنجاح"
+                                    )
+                                },
+                                enabled = !isSaving,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("server_save_maintenance_button")
+                            ) {
+                                Text("حفظ رسالة الصيانة", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }

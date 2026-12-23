@@ -59,6 +59,37 @@ object AdminApprovalNotifications {
         )
     }
 
+    fun notifyOwnerPasswordResetRequest(
+        context: Context,
+        adminName: String,
+        adminEmail: String
+    ) {
+        post(
+            context = context,
+            notificationId = 6100 + adminEmail.hashCode().and(0x3FF),
+            title = "طلب تغيير كلمة مرور أدمن",
+            body = "$adminName ($adminEmail) — السبب: نسيان كلمة المرور. بانتظار موافقتك."
+        )
+    }
+
+    fun notifyAdminPasswordResetStatus(context: Context, status: String) {
+        val (title, body) = when (status.uppercase()) {
+            "APPROVED" -> "تمت الموافقة على تغيير كلمة المرور" to
+                "يمكنك الآن إرسال رابط إعادة التعيين الآمن إلى بريدك الإلكتروني قبل انتهاء الصلاحية."
+            "REJECTED" -> "تم رفض طلب تغيير كلمة المرور" to
+                "قام المالك الأساسي برفض طلب إعادة تعيين كلمة المرور."
+            "EXPIRED" -> "انتهت صلاحية طلب تغيير كلمة المرور" to
+                "انتهت مدة الموافقة، يرجى إرسال طلب جديد عند الحاجة."
+            else -> return
+        }
+        post(
+            context = context,
+            notificationId = 7100 + status.hashCode().and(0xFF),
+            title = title,
+            body = body
+        )
+    }
+
     private fun post(context: Context, notificationId: Int, title: String, body: String) {
         try {
             ensureChannel(context)

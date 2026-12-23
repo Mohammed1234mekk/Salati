@@ -26,6 +26,8 @@
     <string name="silence_adhan">كتم</string>
     <string name="adhan_channel_name">تنبيهات الأذان</string>
     <string name="adhan_channel_desc">إشعارات وتنبيهات مواقيت الصلاة والأذان بدقة عالية</string>
+    <string name="adhan_sound_channel_name">صوت الأذان عند إغلاق التطبيق</string>
+    <string name="adhan_sound_channel_desc">تشغيل صوت الأذان عبر الإشعارات كمسار احتياطي إذا قيّد النظام الخدمة في الخلفية</string>
     <string name="adhan_now_title">حان الآن موعد الصلاة</string>
     <string name="overlay_permission_title">الظهور فوق التطبيقات</string>
     <string name="overlay_permission_desc">عرض نافذة الأذان الأنيقة فوق التطبيقات الأخرى عند دخول وقت الصلاة</string>

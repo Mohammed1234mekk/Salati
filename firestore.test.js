@@ -725,7 +725,511 @@ test("Verified admin badge registry is publicly readable and strictly owner-writ
   }
 });
 
+test("Password reset approval requests prevent self-approval, plaintext passwords, and unauthorized listing", async () => {
+  const now = new Date(Date.now() - 2000);
+  const in24h = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const in15m = new Date(Date.now() + 15 * 60 * 1000);
+  const REQ_ID = "pwr_0123456789abcdef0123456789abcdef";
+  const SHORT_ID = "pwr_short";
+  const CO_EMAIL = "co.reset@gmail.com";
+  const CO_UID = "co_reset_uid";
 
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const coDb = testEnv.authenticatedContext(CO_UID, { email: CO_EMAIL, email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
 
+  const validResetReq = {
+    requestId: REQ_ID,
+    email: CO_EMAIL,
+    adminName: "مساعد صلاتي",
+    reason: "FORGOT_PASSWORD",
+    status: "PENDING",
+    resetLinkSent: false,
+    requestedAt: now,
+    expiresAt: in24h,
+    updatedAt: now,
+  };
 
+  // Short guessable IDs rejected
+  await assertFails(
+    anonDb.collection("passwordResetRequests").doc(SHORT_ID).set({
+      ...validResetReq,
+      requestId: SHORT_ID,
+    })
+  );
+
+  // Pre-approved request rejected
+  await assertFails(
+    anonDb.collection("passwordResetRequests").doc(REQ_ID).set({
+      ...validResetReq,
+      status: "APPROVED",
+    })
+  );
+
+  // Plaintext password field strictly forbidden
+  await assertFails(
+    anonDb.collection("passwordResetRequests").doc(REQ_ID).set({
+      ...validResetReq,
+      newPassword: "PlaintextPassword123!",
+    })
+  );
+
+  // Cannot create request targeting Primary Owner email
+  await assertFails(
+    anonDb.collection("passwordResetRequests").doc(REQ_ID).set({
+      ...validResetReq,
+      email: ADMIN_EMAIL,
+    })
+  );
+
+  // Valid unauthenticated forgot-password request succeeds as PENDING
+  await assertSucceeds(anonDb.collection("passwordResetRequests").doc(REQ_ID).set(validResetReq));
+
+  // Unauthenticated user can log RESET_REQUESTED for existing PENDING request
+  await assertSucceeds(
+    anonDb.collection("securityAuditLogs").doc("log_req_1").set({
+      action: "RESET_REQUESTED",
+      requestId: REQ_ID,
+      targetEmail: CO_EMAIL,
+      targetName: "مساعد صلاتي",
+      actorUid: "",
+      actorEmail: CO_EMAIL,
+      actorRole: "ADMIN_APPLICANT",
+      details: "طلب إعادة تعيين كلمة المرور",
+      createdAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Non-owner CANNOT list requests or audit logs
+  await assertFails(anonDb.collection("passwordResetRequests").get());
+  await assertFails(coDb.collection("passwordResetRequests").get());
+  await assertFails(anonDb.collection("securityAuditLogs").get());
+  await assertFails(coDb.collection("securityAuditLogs").get());
+
+  // Non-owner CANNOT self-approve or reject
+  await assertFails(
+    coDb.collection("passwordResetRequests").doc(REQ_ID).update({
+      status: "APPROVED",
+      reviewedByUid: CO_UID,
+      reviewedByEmail: CO_EMAIL,
+      reviewedAt: new Date(Date.now() - 500),
+      expiresAt: in15m,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Non-owner CANNOT mark reset link sent before Owner approves
+  await assertFails(
+    anonDb.collection("passwordResetRequests").doc(REQ_ID).update({
+      resetLinkSent: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    anonDb.collection("securityAuditLogs").doc("log_spoof_sent").set({
+      action: "RESET_LINK_SENT",
+      requestId: REQ_ID,
+      targetEmail: CO_EMAIL,
+      targetName: "مساعد صلاتي",
+      actorUid: "",
+      actorEmail: CO_EMAIL,
+      actorRole: "ADMIN_APPLICANT",
+      details: "Spoof",
+      createdAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Primary Owner CAN list requests, list audit logs, and approve
+  await assertSucceeds(ownerDb.collection("passwordResetRequests").get());
+  await assertSucceeds(ownerDb.collection("securityAuditLogs").get());
+  await assertSucceeds(
+    ownerDb.collection("passwordResetRequests").doc(REQ_ID).update({
+      status: "APPROVED",
+      reviewedByUid: ADMIN_UID,
+      reviewedByEmail: ADMIN_EMAIL,
+      reviewedAt: new Date(Date.now() - 500),
+      expiresAt: in15m,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("securityAuditLogs").doc("log_approve_1").set({
+      action: "RESET_APPROVED",
+      requestId: REQ_ID,
+      targetEmail: CO_EMAIL,
+      targetName: "مساعد صلاتي",
+      actorUid: ADMIN_UID,
+      actorEmail: ADMIN_EMAIL,
+      actorRole: "OWNER",
+      details: "موافقة المالك (صلاحية 15 دقيقة)",
+      createdAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Requester can read own status by unguessable ID and mark one-time reset link sent ONCE
+  await assertSucceeds(anonDb.collection("passwordResetRequests").doc(REQ_ID).get());
+  await assertSucceeds(
+    anonDb.collection("passwordResetRequests").doc(REQ_ID).update({
+      resetLinkSent: true,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertSucceeds(
+    anonDb.collection("securityAuditLogs").doc("log_sent_1").set({
+      action: "RESET_LINK_SENT",
+      requestId: REQ_ID,
+      targetEmail: CO_EMAIL,
+      targetName: "مساعد صلاتي",
+      actorUid: "",
+      actorEmail: CO_EMAIL,
+      actorRole: "ADMIN_APPLICANT",
+      details: "تم إرسال رابط إعادة التعيين عبر Firebase Auth",
+      createdAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Second resend attempt rejected (single-use enforcement)
+  await assertFails(
+    anonDb.collection("passwordResetRequests").doc(REQ_ID).update({
+      resetLinkSent: true,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  // Audit logs and reset requests are immutable (no update/delete)
+  await assertFails(ownerDb.collection("passwordResetRequests").doc(REQ_ID).delete());
+  await assertFails(ownerDb.collection("securityAuditLogs").doc("log_approve_1").delete());
+  await assertFails(
+    ownerDb.collection("securityAuditLogs").doc("log_approve_1").update({ details: "tampered" })
+  );
+});
+
+test("Password reset rejection blocks reset link and enforces expiry", async () => {
+  const now = new Date(Date.now() - 2000);
+  const in24h = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const REJ_ID = "pwr_abcdef0123456789abcdef0123456789";
+  const EXP_ID = "pwr_fedcba9876543210fedcba9876543210";
+  const CO_EMAIL = "co.reject@gmail.com";
+
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+
+  await assertSucceeds(
+    anonDb.collection("passwordResetRequests").doc(REJ_ID).set({
+      requestId: REJ_ID,
+      email: CO_EMAIL,
+      adminName: "مشرف",
+      reason: "FORGOT_PASSWORD",
+      status: "PENDING",
+      resetLinkSent: false,
+      requestedAt: now,
+      expiresAt: in24h,
+      updatedAt: now,
+    })
+  );
+
+  // Primary owner rejects
+  await assertSucceeds(
+    ownerDb.collection("passwordResetRequests").doc(REJ_ID).update({
+      status: "REJECTED",
+      reviewedByUid: ADMIN_UID,
+      reviewedByEmail: ADMIN_EMAIL,
+      reviewedAt: new Date(Date.now() - 1000),
+      rejectionNote: "يرجى التواصل مباشرة",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Cannot send reset link on rejected request
+  await assertFails(
+    anonDb.collection("passwordResetRequests").doc(REJ_ID).update({
+      resetLinkSent: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Seed an approved-but-already-expired request directly
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("passwordResetRequests").doc(EXP_ID).set({
+      requestId: EXP_ID,
+      email: CO_EMAIL,
+      adminName: "مشرف",
+      reason: "FORGOT_PASSWORD",
+      status: "APPROVED",
+      resetLinkSent: false,
+      reviewedByUid: ADMIN_UID,
+      reviewedByEmail: ADMIN_EMAIL,
+      reviewedAt: new Date(Date.now() - 3600000),
+      requestedAt: new Date(Date.now() - 7200000),
+      expiresAt: new Date(Date.now() - 60000),
+      updatedAt: new Date(Date.now() - 3600000),
+    });
+  });
+
+  // Cannot send link after expiry
+  await assertFails(
+    anonDb.collection("passwordResetRequests").doc(EXP_ID).update({
+      resetLinkSent: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Marking expired succeeds
+  await assertSucceeds(
+    anonDb.collection("passwordResetRequests").doc(EXP_ID).update({
+      status: "EXPIRED",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("Approved Admin Emails: pre-approval hash lookup, self-activation, zero-PII privacy, and immediate revocation", async () => {
+  const crypto = require("node:crypto");
+  const now = new Date(Date.now() - 5000);
+  const CO_EMAIL = "preapproved.admin@gmail.com";
+  const CO_HASH = crypto.createHash("sha256").update(CO_EMAIL).digest("hex");
+  const UNKNOWN_HASH = crypto.createHash("sha256").update("stranger@gmail.com").digest("hex");
+  const CO_UID = "preapproved_co_uid";
+
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const coDb = testEnv.authenticatedContext(CO_UID, { email: CO_EMAIL, email_verified: true }).firestore();
+  const strangerDb = testEnv.authenticatedContext("stranger_uid", { email: "stranger@gmail.com", email_verified: true }).firestore();
+
+  // 1. Primary Owner adds approved admin email and its SHA-256 lookup hash
+  await assertSucceeds(
+    ownerDb.collection("admins").doc(CO_EMAIL).set({
+      email: CO_EMAIL,
+      displayName: "سعيد المشرف",
+      phone: "+201022334455",
+      suspended: false,
+      accountCreated: false,
+      activatedUid: "",
+      addedByUid: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("approvedAdminEmails").doc(CO_HASH).set({
+      active: true,
+      updatedAt: now,
+    })
+  );
+
+  // Unauthenticated pre-auth hash lookup works ONLY by exact 64-hex hash; listing is forbidden
+  await assertSucceeds(anonDb.collection("approvedAdminEmails").doc(CO_HASH).get());
+  await assertSucceeds(anonDb.collection("approvedAdminEmails").doc(UNKNOWN_HASH).get());
+  await assertFails(anonDb.collection("approvedAdminEmails").get());
+  await assertFails(anonDb.collection("approvedAdminEmails").doc("not_a_hash").get());
+  await assertFails(anonDb.collection("admins").doc(CO_EMAIL).get());
+
+  // Non-owner cannot write approvedAdminEmails hash
+  await assertFails(
+    strangerDb.collection("approvedAdminEmails").doc(UNKNOWN_HASH).set({
+      active: true,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    coDb.collection("approvedAdminEmails").doc(UNKNOWN_HASH).set({
+      active: true,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Owner of approved email verifies identity and records own activation metadata (no privilege escalation)
+  await assertSucceeds(
+    coDb.collection("admins").doc(CO_EMAIL).update({
+      accountCreated: true,
+      activatedUid: CO_UID,
+      firstSignInAt: new Date(Date.now() - 2000),
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Cannot spoof another UID or unsuspend self
+  await assertFails(
+    coDb.collection("admins").doc(CO_EMAIL).update({
+      activatedUid: "someone_else",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    coDb.collection("admins").doc(CO_EMAIL).update({
+      suspended: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 3. Pre-approved admin immediately accesses Admin dashboard WITHOUT any adminRequests doc
+  await assertSucceeds(coDb.collection("supportThreads").get());
+
+  // 4. Unapproved stranger is strictly denied Admin access, cannot list /admins, and cannot read another admin's doc
+  await assertFails(strangerDb.collection("admins").doc(CO_EMAIL).get());
+  await assertFails(strangerDb.collection("admins").get());
+  const strangerOwnDoc = await assertSucceeds(strangerDb.collection("admins").doc("stranger@gmail.com").get());
+  if (strangerOwnDoc.exists) {
+    throw new Error("Expected unapproved stranger admin doc to not exist");
+  }
+  await assertFails(strangerDb.collection("supportThreads").get());
+
+  // 5. Primary Owner deletes approved admin email + hash
+  await assertSucceeds(ownerDb.collection("admins").doc(CO_EMAIL).delete());
+  await assertSucceeds(ownerDb.collection("approvedAdminEmails").doc(CO_HASH).delete());
+
+  // 6. Existing session is immediately revoked on server rules
+  await assertFails(coDb.collection("supportThreads").get());
+});
+
+test("Multi-conversation Live Support Chat isolates users, blocks CLOSED writes, and preserves immutable message history", async () => {
+  const now = new Date(Date.now() - 5000);
+  const CONV_1 = `conv_${ALICE_UID}_11111111`;
+  const CONV_2 = `conv_${ALICE_UID}_22222222`;
+  const CO_EMAIL = "support.agent@gmail.com";
+  const CO_UID = "support_agent_uid";
+  const CO2_EMAIL = "support.agent2@gmail.com";
+  const CO2_UID = "support_agent2_uid";
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const coDb = testEnv.authenticatedContext(CO_UID, { email: CO_EMAIL, email_verified: true }).firestore();
+  const co2Db = testEnv.authenticatedContext(CO2_UID, { email: CO2_EMAIL, email_verified: true }).firestore();
+
+  await assertSucceeds(
+    ownerDb.collection("admins").doc(CO_EMAIL).set({
+      email: CO_EMAIL,
+      displayName: "موظف دعم 1",
+      phone: "",
+      suspended: false,
+      addedByUid: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("admins").doc(CO2_EMAIL).set({
+      email: CO2_EMAIL,
+      displayName: "موظف دعم 2",
+      phone: "",
+      suspended: false,
+      addedByUid: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const convData = (msg) => ({
+    ...validThread(ALICE_UID, now),
+    userPhone: "+201001112233",
+    userPhotoUrl: "https://example.com/alice.jpg",
+    unreadCountForAdmin: 1,
+    unreadCountForUser: 0,
+    status: "WAITING",
+    lastMessage: msg,
+  });
+
+  // User creates two separate conversations with unique IDs
+  await assertSucceeds(aliceDb.collection("supportThreads").doc(CONV_1).set(convData("استفسار أول")));
+  await assertSucceeds(aliceDb.collection("supportThreads").doc(CONV_2).set(convData("استفسار ثاني")));
+  await assertSucceeds(
+    aliceDb.collection("supportThreads").doc(CONV_1).collection("messages").doc("m1").set(validMessage(ALICE_UID, "USER", "استفسار أول", now))
+  );
+
+  // User can list ONLY own conversations via filtered query
+  await assertSucceeds(aliceDb.collection("supportThreads").where("userId", "==", ALICE_UID).get());
+  await assertFails(aliceDb.collection("supportThreads").get());
+
+  // Cross-user isolation strictly enforced
+  await assertFails(bobDb.collection("supportThreads").doc(CONV_1).get());
+  await assertFails(bobDb.collection("supportThreads").doc(CONV_1).collection("messages").get());
+  await assertFails(bobDb.collection("supportThreads").where("userId", "==", ALICE_UID).get());
+
+  // User cannot create a pre-CLOSED conversation or close their own conversation
+  await assertFails(
+    aliceDb.collection("supportThreads").doc(`conv_${ALICE_UID}_badclose`).set({
+      ...convData("محاولة إغلاق"),
+      status: "CLOSED",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("supportThreads").doc(CONV_1).update({
+      status: "CLOSED",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Co-admin 1 replies & claims assignment
+  await assertSucceeds(
+    coDb.collection("supportThreads").doc(CONV_1).collection("messages").doc("a1").set(
+      validMessage(CO_UID, "ADMIN", "تم الاستلام وجاري المتابعة", new Date(Date.now() - 2000))
+    )
+  );
+  await assertSucceeds(
+    coDb.collection("supportThreads").doc(CONV_1).update({
+      lastMessage: "تم الاستلام وجاري المتابعة",
+      lastMediaKind: "NONE",
+      lastSenderRole: "ADMIN",
+      hasUnreadForAdmin: false,
+      hasUnreadForUser: true,
+      unreadCountForAdmin: 0,
+      unreadCountForUser: 1,
+      status: "REPLIED",
+      assignedAdminUid: CO_UID,
+      assignedAdminName: "موظف دعم 1",
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Co-admin 2 cannot hijack assignment belonging to Co-admin 1
+  await assertFails(
+    co2Db.collection("supportThreads").doc(CONV_1).update({
+      assignedAdminUid: CO2_UID,
+      assignedAdminName: "موظف دعم 2",
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  // Primary Owner can reassign or close conversation
+  await assertSucceeds(
+    ownerDb.collection("supportThreads").doc(CONV_1).update({
+      status: "CLOSED",
+      hasUnreadForAdmin: false,
+      unreadCountForAdmin: 0,
+      closedAt: new Date(Date.now() - 1000),
+      closedByUid: ADMIN_UID,
+      closedByName: "المالك",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // User CANNOT send new messages or reopen a CLOSED conversation
+  await assertFails(
+    aliceDb.collection("supportThreads").doc(CONV_1).collection("messages").doc("m_after_close").set(
+      validMessage(ALICE_UID, "USER", "رسالة بعد الإغلاق", new Date(Date.now() - 500))
+    )
+  );
+  await assertFails(
+    aliceDb.collection("supportThreads").doc(CONV_1).update({
+      lastMessage: "إعادة فتح",
+      lastSenderRole: "USER",
+      hasUnreadForAdmin: true,
+      status: "OPEN",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // History is preserved: user can still read closed conversation & messages, and CANNOT delete/update messages (even owner)
+  await assertSucceeds(aliceDb.collection("supportThreads").doc(CONV_1).collection("messages").get());
+  await assertFails(ownerDb.collection("supportThreads").doc(CONV_1).collection("messages").doc("m1").delete());
+  await assertFails(ownerDb.collection("supportThreads").doc(CONV_1).collection("messages").doc("m1").update({ text: "edit" }));
+
+  // User can STILL post in their second OPEN conversation (CONV_2)
+  await assertSucceeds(
+    aliceDb.collection("supportThreads").doc(CONV_2).collection("messages").doc("m2").set(
+      validMessage(ALICE_UID, "USER", "رسالة جديدة في محادثة مفتوحة", new Date(Date.now() - 500))
+    )
+  );
+});
 

@@ -412,6 +412,56 @@
         "updatedByUid",
         "updatedAt"
       ]
+    },
+    "PasswordResetRequest": {
+      "title": "PasswordResetRequest",
+      "description": "Admin password reset request requiring explicit Primary Owner approval before Firebase Auth sends a reset link. Never stores passwords.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "email": { "type": "string" },
+        "adminName": { "type": "string" },
+        "adminUid": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "reason": { "type": "string", "enum": ["FORGOT_PASSWORD"] },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "EXPIRED"] },
+        "resetLinkSent": { "type": "boolean" },
+        "reviewedByUid": { "type": "string" },
+        "reviewedByEmail": { "type": "string" },
+        "rejectionNote": { "type": "string" },
+        "requestedAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "email", "adminName", "reason", "status", "resetLinkSent", "requestedAt", "expiresAt", "updatedAt"]
+    },
+    "SecurityAuditLog": {
+      "title": "SecurityAuditLog",
+      "description": "Append-only security audit log recording every admin password reset lifecycle event. Readable only by Primary Owner.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "enum": ["RESET_REQUESTED", "RESET_APPROVED", "RESET_REJECTED", "RESET_EXPIRED", "RESET_LINK_SENT"] },
+        "requestId": { "type": "string" },
+        "targetEmail": { "type": "string" },
+        "targetName": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["ADMIN_APPLICANT", "OWNER", "SYSTEM"] },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "requestId", "targetEmail", "targetName", "actorUid", "actorEmail", "actorRole", "details", "createdAt"]
+    },
+    "ApprovedAdminEmail": {
+      "title": "ApprovedAdminEmail",
+      "description": "Privacy-safe SHA-256 hash registry indicating whether an email is pre-approved by the Primary Owner for Admin account activation (zero PII stored).",
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["active", "updatedAt"]
     }
   },
   "firestore": {
@@ -425,15 +475,19 @@
     },
     "/supportThreads/{threadId}": {
       "schema": { "$ref": "#/entities/SupportThread" },
-      "description": "Support inbox thread summary; readable/writable only by owning user or verified owner admin."
+      "description": "Multi-conversation support thread summary with status (OPEN/WAITING/REPLIED/CLOSED), unread counters, and assignment metadata."
     },
     "/supportThreads/{threadId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/SupportMessage" },
-      "description": "Messages in a support thread; users post USER role only, verified admin posts ADMIN role."
+      "description": "Immutable messages in a support conversation; users post USER role only while conversation is not CLOSED."
+    },
+    "/approvedAdminEmails/{emailHash}": {
+      "schema": { "$ref": "#/entities/ApprovedAdminEmail" },
+      "description": "Privacy-safe SHA-256 hash lookup of pre-approved admin emails; single-doc get allowed, list forbidden, writes strictly Primary Owner only."
     },
     "/admins/{adminEmail}": {
       "schema": { "$ref": "#/entities/AdminMember" },
-      "description": "Co-admin allowlist managed exclusively by the primary owner; grants access to support inbox."
+      "description": "Co-admin allowlist managed exclusively by the primary owner with activation tracking (accountCreated, activatedUid, firstSignInAt)."
     },
     "/adminRequests/{userId}": {
       "schema": { "$ref": "#/entities/AdminRequest" },
@@ -446,6 +500,14 @@
     "/appConfig/{configId}": {
       "schema": { "$ref": "#/entities/ServerConfig" },
       "description": "Singleton live server status & controls document (serverStatus); public get, admin-only write."
+    },
+    "/passwordResetRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PasswordResetRequest" },
+      "description": "Admin password reset approval requests; single unguessable ID readable by requester, list/approve/reject strictly Primary Owner only."
+    },
+    "/securityAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SecurityAuditLog" },
+      "description": "Append-only security audit log for admin password reset events; readable strictly by Primary Owner."
     }
   }
 }

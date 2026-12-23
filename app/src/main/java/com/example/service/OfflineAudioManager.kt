@@ -61,13 +61,21 @@ object OfflineAudioManager {
     fun fileForKey(context: Context, key: String): File =
         File(audioDir(context), "$key.mp3")
 
-    fun bundledAdhanResId(muezzinId: String): Int = when (muezzinId) {
-        "alafasy" -> com.example.R.raw.adhan_alafasy
-        "alafasy_day" -> com.example.R.raw.adhan_alafasy_fajr
-        "makkah" -> com.example.R.raw.adhan_makkah
-        "madinah" -> com.example.R.raw.adhan_madinah
-        "abdulbasit" -> com.example.R.raw.adhan_abdulbasit
-        else -> com.example.R.raw.adhan_alafasy
+    fun bundledAdhanResId(
+        muezzinId: String,
+        prayerType: com.example.domain.model.PrayerType? = null
+    ): Int {
+        if (prayerType == com.example.domain.model.PrayerType.FAJR && muezzinId == "alafasy") {
+            return com.example.R.raw.adhan_alafasy_fajr
+        }
+        return when (muezzinId) {
+            "alafasy" -> com.example.R.raw.adhan_alafasy
+            "alafasy_day" -> com.example.R.raw.adhan_alafasy_fajr
+            "makkah" -> com.example.R.raw.adhan_makkah
+            "madinah" -> com.example.R.raw.adhan_madinah
+            "abdulbasit" -> com.example.R.raw.adhan_abdulbasit
+            else -> com.example.R.raw.adhan_alafasy
+        }
     }
 
     fun getDownloadedAdhanFile(context: Context, muezzinId: String): File? {

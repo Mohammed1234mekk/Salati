@@ -68,6 +68,10 @@ service cloud.firestore {
           (data.photoUrl == '' || data.photoUrl.matches('^https://.+')));
     }
 
+    function isValidSha256Hex(h) {
+      return h is string && h.matches('^[a-f0-9]{64}$');
+    }
+
     function isValidAdminMember(data, adminEmail) {
       return isValidEmailKey(adminEmail) &&
         data.email is string && data.email == adminEmail &&
@@ -76,7 +80,10 @@ service cloud.firestore {
         isOptionalPhone(data.phone) &&
         isOptionalPhotoUrl(data) &&
         (!('suspended' in data) || data.suspended is bool) &&
-        data.addedByUid is string && data.addedByUid == request.auth.uid &&
+        (!('accountCreated' in data) || data.accountCreated is bool) &&
+        (!('activatedUid' in data) || (data.activatedUid is string && data.activatedUid.size() <= 128)) &&
+        (!('firstSignInAt' in data) || (data.firstSignInAt is timestamp && data.firstSignInAt <= request.time)) &&
+        data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -194,17 +201,40 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    function isValidSupportThread(data, threadId) {
-      return data.userId is string && data.userId == threadId &&
+    function isOptionalUserPhotoUrl(data) {
+      return !('userPhotoUrl' in data) ||
+        (data.userPhotoUrl is string && data.userPhotoUrl.size() <= 500 &&
+          (data.userPhotoUrl == '' || data.userPhotoUrl.matches('^https://.+')));
+    }
+
+    function isValidSupportThread(data) {
+      return data.userId is string && isValidId(data.userId) &&
         data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
         data.userEmail is string && data.userEmail.size() <= 160 &&
+        (!('userPhone' in data) || isOptionalPhone(data.userPhone)) &&
+        isOptionalUserPhotoUrl(data) &&
         data.lastMessage is string && data.lastMessage.size() <= 500 &&
         data.lastMediaKind is string && data.lastMediaKind in ['NONE', 'IMAGE', 'VIDEO'] &&
         data.lastSenderRole is string && data.lastSenderRole in ['USER', 'ADMIN'] &&
         data.hasUnreadForAdmin is bool &&
         data.hasUnreadForUser is bool &&
+        (!('unreadCountForAdmin' in data) || (data.unreadCountForAdmin is int && data.unreadCountForAdmin >= 0 && data.unreadCountForAdmin <= 10000)) &&
+        (!('unreadCountForUser' in data) || (data.unreadCountForUser is int && data.unreadCountForUser >= 0 && data.unreadCountForUser <= 10000)) &&
+        (!('status' in data) || (data.status is string && data.status in ['OPEN', 'WAITING', 'REPLIED', 'CLOSED'])) &&
+        (!('assignedAdminUid' in data) || (data.assignedAdminUid is string && data.assignedAdminUid.size() <= 128)) &&
+        (!('assignedAdminName' in data) || (data.assignedAdminName is string && data.assignedAdminName.size() <= 80)) &&
+        (!('closedAt' in data) || (data.closedAt is timestamp && data.closedAt <= request.time)) &&
+        (!('closedByUid' in data) || (data.closedByUid is string && data.closedByUid.size() <= 128)) &&
+        (!('closedByName' in data) || (data.closedByName is string && data.closedByName.size() <= 80)) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isConversationOwner(threadId) {
+      return isSignedIn() && (
+        threadId == request.auth.uid ||
+        get(/databases/$(database)/documents/supportThreads/$(threadId)).data.userId == request.auth.uid
+      );
     }
 
     function isValidSupportMessage(data) {
@@ -287,10 +317,13 @@ service cloud.firestore {
     }
 
     match /supportThreads/{threadId} {
-      allow get: if isValidId(threadId) && (isOwner(threadId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(threadId) && (
+        isAdmin() ||
+        (isSignedIn() && (threadId == request.auth.uid || resource.data.userId == request.auth.uid))
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
 
-      allow create: if isOwner(threadId) &&
+      allow create: if isSignedIn() &&
         isValidId(threadId) &&
         incoming().keys().hasAll([
           'userId', 'userName', 'userEmail', 'lastMessage', 'lastMediaKind',
@@ -298,34 +331,47 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
-          'userId', 'userName', 'userEmail', 'lastMessage', 'lastMediaKind',
-          'lastSenderRole', 'hasUnreadForAdmin', 'hasUnreadForUser',
+          'userId', 'userName', 'userEmail', 'userPhone', 'userPhotoUrl',
+          'lastMessage', 'lastMediaKind', 'lastSenderRole',
+          'hasUnreadForAdmin', 'hasUnreadForUser',
+          'unreadCountForAdmin', 'unreadCountForUser',
+          'status', 'assignedAdminUid', 'assignedAdminName',
           'createdAt', 'updatedAt'
         ]) &&
-        isValidSupportThread(incoming(), threadId) &&
-        incoming().lastSenderRole == 'USER';
+        isValidSupportThread(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().lastSenderRole == 'USER' &&
+        (!('status' in incoming()) || incoming().status in ['OPEN', 'WAITING']);
 
       allow update: if isValidId(threadId) &&
-        isValidSupportThread(incoming(), threadId) &&
+        isValidSupportThread(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         (
           (
-            isOwner(threadId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'userName', 'userEmail', 'lastMessage', 'lastMediaKind',
-              'lastSenderRole', 'hasUnreadForAdmin', 'hasUnreadForUser', 'updatedAt'
-            ]) &&
+            isSignedIn() && existing().userId == request.auth.uid &&
             (
-              // User sends a new message
-              (incoming().lastSenderRole == 'USER' && incoming().hasUnreadForAdmin == true) ||
-              // User marks admin replies as read without altering message metadata
+              // User sends a new message (strictly forbidden if conversation is CLOSED)
               (
+                existing().get('status', 'OPEN') != 'CLOSED' &&
+                (!('status' in incoming()) || incoming().status in ['OPEN', 'WAITING']) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'userName', 'userEmail', 'userPhone', 'userPhotoUrl',
+                  'lastMessage', 'lastMediaKind', 'lastSenderRole',
+                  'hasUnreadForAdmin', 'hasUnreadForUser',
+                  'unreadCountForAdmin', 'unreadCountForUser',
+                  'status', 'updatedAt'
+                ]) &&
+                incoming().lastSenderRole == 'USER' &&
+                incoming().hasUnreadForAdmin == true
+              ) ||
+              // User marks admin replies as read without altering message metadata or status
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'hasUnreadForUser', 'unreadCountForUser', 'updatedAt'
+                ]) &&
                 incoming().hasUnreadForUser == false &&
-                incoming().lastMessage == existing().lastMessage &&
-                incoming().lastMediaKind == existing().lastMediaKind &&
-                incoming().lastSenderRole == existing().lastSenderRole &&
-                incoming().hasUnreadForAdmin == existing().hasUnreadForAdmin
+                (!('unreadCountForUser' in incoming()) || incoming().unreadCountForUser == 0)
               )
             )
           ) ||
@@ -333,15 +379,26 @@ service cloud.firestore {
             isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'lastMessage', 'lastMediaKind', 'lastSenderRole',
-              'hasUnreadForAdmin', 'hasUnreadForUser', 'updatedAt'
-            ])
+              'hasUnreadForAdmin', 'hasUnreadForUser',
+              'unreadCountForAdmin', 'unreadCountForUser',
+              'status', 'assignedAdminUid', 'assignedAdminName',
+              'closedAt', 'closedByUid', 'closedByName',
+              'updatedAt'
+            ]) &&
+            (
+              isPrimaryOwner() ||
+              !('assignedAdminUid' in existing()) ||
+              existing().assignedAdminUid == '' ||
+              existing().assignedAdminUid == request.auth.uid ||
+              incoming().get('assignedAdminUid', '') == existing().assignedAdminUid
+            )
           )
         );
 
       allow delete: if isAdmin() && isValidId(threadId);
 
       match /messages/{messageId} {
-        allow get, list: if isValidId(threadId) && (isOwner(threadId) || isAdmin());
+        allow get, list: if isValidId(threadId) && (isAdmin() || isConversationOwner(threadId));
 
         allow create: if isValidId(threadId) && isValidId(messageId) &&
           incoming().keys().hasAll(['senderId', 'senderRole', 'text', 'mediaKind', 'createdAt']) &&
@@ -351,13 +408,33 @@ service cloud.firestore {
           ]) &&
           isValidSupportMessage(incoming()) &&
           (
-            (isOwner(threadId) && incoming().senderRole == 'USER') ||
+            (
+              isConversationOwner(threadId) &&
+              get(/databases/$(database)/documents/supportThreads/$(threadId)).data.get('status', 'OPEN') != 'CLOSED' &&
+              incoming().senderRole == 'USER'
+            ) ||
             (isAdmin() && incoming().senderRole == 'ADMIN')
           );
 
         allow update: if false;
-        allow delete: if isAdmin() && isValidId(threadId) && isValidId(messageId);
+        allow delete: if false;
       }
+    }
+
+    // Privacy-safe SHA-256 hash lookup for pre-approved admin emails (zero PII exposed pre-auth).
+    // Anyone can check a single 64-hex hash; listing is forbidden; writes are strictly Primary Owner only.
+    match /approvedAdminEmails/{emailHash} {
+      allow get: if isValidSha256Hex(emailHash);
+      allow list: if false;
+
+      allow create, update: if isPrimaryOwner() &&
+        isValidSha256Hex(emailHash) &&
+        incoming().keys().hasAll(['active', 'updatedAt']) &&
+        incoming().keys().hasOnly(['active', 'updatedAt']) &&
+        incoming().active is bool &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow delete: if isPrimaryOwner() && isValidSha256Hex(emailHash);
     }
 
     match /admins/{adminEmail} {
@@ -374,15 +451,42 @@ service cloud.firestore {
       allow create: if isPrimaryOwner() &&
         isValidEmailKey(adminEmail) &&
         incoming().keys().hasAll(['email', 'displayName', 'phone', 'addedByUid', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['email', 'displayName', 'phone', 'photoUrl', 'suspended', 'addedByUid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'email', 'displayName', 'phone', 'photoUrl', 'suspended',
+          'accountCreated', 'activatedUid', 'firstSignInAt',
+          'addedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().addedByUid == request.auth.uid &&
         isValidAdminMember(incoming(), adminEmail);
 
-      allow update: if isPrimaryOwner() &&
-        isValidEmailKey(adminEmail) &&
+      allow update: if isValidEmailKey(adminEmail) &&
         isValidAdminMember(incoming(), adminEmail) &&
         incoming().email == existing().email &&
+        incoming().addedByUid == existing().addedByUid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'photoUrl', 'suspended', 'updatedAt']);
+        (
+          (
+            isPrimaryOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'phone', 'photoUrl', 'suspended',
+              'accountCreated', 'activatedUid', 'firstSignInAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            // Verified matching pre-approved admin can record own non-privilege activation metadata only
+            isSignedIn() &&
+            request.auth.token.email_verified == true &&
+            request.auth.token.email is string &&
+            request.auth.token.email.lower() == adminEmail &&
+            existing().get('suspended', false) != true &&
+            incoming().get('accountCreated', false) == true &&
+            incoming().get('activatedUid', '') == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'accountCreated', 'activatedUid', 'firstSignInAt',
+              'displayName', 'photoUrl', 'updatedAt'
+            ])
+          )
+        );
 
       allow delete: if isPrimaryOwner() && isValidEmailKey(adminEmail);
     }
@@ -546,6 +650,167 @@ service cloud.firestore {
         isValidVerifiedAdminBadge(incoming(), userId);
 
       allow delete: if isPrimaryOwner() && isValidId(userId);
+    }
+
+    // Admin password reset approval workflow helpers (NO passwords ever stored)
+    function isValidResetRequestId(requestId) {
+      return requestId is string && requestId.matches('^pwr_[a-f0-9]{32}$');
+    }
+
+    function isValidPasswordResetRequest(data, requestId) {
+      return data.requestId is string && data.requestId == requestId &&
+        isValidResetRequestId(requestId) &&
+        data.email is string && isValidEmailKey(data.email) &&
+        data.email != 'mohammedemad14112012@gmail.com' &&
+        data.adminName is string && data.adminName.size() <= 80 &&
+        (!('adminUid' in data) || (data.adminUid is string && data.adminUid.size() <= 128)) &&
+        isOptionalPhotoUrl(data) &&
+        data.reason is string && data.reason == 'FORGOT_PASSWORD' &&
+        data.status is string && data.status in ['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED'] &&
+        data.resetLinkSent is bool &&
+        (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128)) &&
+        (!('reviewedByEmail' in data) || (data.reviewedByEmail is string && data.reviewedByEmail.size() <= 160)) &&
+        (!('rejectionNote' in data) || (data.rejectionNote is string && data.rejectionNote.size() <= 200)) &&
+        data.requestedAt is timestamp && data.requestedAt <= request.time &&
+        (!('reviewedAt' in data) || (data.reviewedAt is timestamp && data.reviewedAt <= request.time)) &&
+        data.expiresAt is timestamp &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Password reset approval requests: unguessable 128-bit ID allows single-doc status lookup
+    // by the requesting admin without authentication, while listing & approval/rejection are
+    // strictly Primary Owner only. Zero passwords or credentials are ever allowed.
+    match /passwordResetRequests/{requestId} {
+      allow get: if isPrimaryOwner() || isValidResetRequestId(requestId);
+      allow list: if isPrimaryOwner();
+
+      allow create: if isValidResetRequestId(requestId) &&
+        incoming().keys().hasAll([
+          'requestId', 'email', 'adminName', 'reason', 'status',
+          'resetLinkSent', 'requestedAt', 'expiresAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'requestId', 'email', 'adminName', 'adminUid', 'photoUrl',
+          'reason', 'status', 'resetLinkSent', 'requestedAt', 'expiresAt', 'updatedAt'
+        ]) &&
+        isValidPasswordResetRequest(incoming(), requestId) &&
+        incoming().status == 'PENDING' &&
+        incoming().resetLinkSent == false &&
+        incoming().expiresAt > request.time &&
+        incoming().expiresAt <= request.time + duration.value(25, 'h');
+
+      allow update: if isValidResetRequestId(requestId) &&
+        isValidPasswordResetRequest(incoming(), requestId) &&
+        incoming().requestId == existing().requestId &&
+        incoming().email == existing().email &&
+        incoming().reason == existing().reason &&
+        incoming().requestedAt == existing().requestedAt &&
+        (
+          (
+            // Primary Owner reviews PENDING request (Approve / Reject) or marks Expired
+            isPrimaryOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reviewedByUid', 'reviewedByEmail', 'reviewedAt',
+              'expiresAt', 'rejectionNote', 'updatedAt'
+            ]) &&
+            (
+              (
+                existing().status == 'PENDING' &&
+                incoming().status == 'APPROVED' &&
+                incoming().reviewedByUid == request.auth.uid &&
+                incoming().expiresAt > request.time &&
+                incoming().expiresAt <= request.time + duration.value(24, 'h')
+              ) ||
+              (
+                existing().status == 'PENDING' &&
+                incoming().status == 'REJECTED' &&
+                incoming().reviewedByUid == request.auth.uid
+              ) ||
+              (
+                existing().status in ['PENDING', 'APPROVED'] &&
+                incoming().status == 'EXPIRED'
+              )
+            )
+          ) ||
+          (
+            // Requesting admin marks one-time reset link sent after Owner approval (before expiry)
+            existing().status == 'APPROVED' &&
+            existing().resetLinkSent == false &&
+            request.time <= existing().expiresAt &&
+            incoming().status == 'APPROVED' &&
+            incoming().resetLinkSent == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['resetLinkSent', 'updatedAt'])
+          ) ||
+          (
+            // Mark an expired request as EXPIRED once past expiresAt
+            existing().status in ['PENDING', 'APPROVED'] &&
+            request.time > existing().expiresAt &&
+            incoming().status == 'EXPIRED' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    function isValidSecurityAuditLog(data) {
+      return data.action is string &&
+        data.action in ['RESET_REQUESTED', 'RESET_APPROVED', 'RESET_REJECTED', 'RESET_EXPIRED', 'RESET_LINK_SENT'] &&
+        data.requestId is string && isValidResetRequestId(data.requestId) &&
+        data.targetEmail is string && isValidEmailKey(data.targetEmail) &&
+        data.targetName is string && data.targetName.size() <= 80 &&
+        data.actorUid is string && data.actorUid.size() <= 128 &&
+        data.actorEmail is string && data.actorEmail.size() <= 160 &&
+        data.actorRole is string && data.actorRole in ['ADMIN_APPLICANT', 'OWNER', 'SYSTEM'] &&
+        data.details is string && data.details.size() <= 300 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // Append-only, tamper-proof security audit log: readable STRICTLY by Primary Owner only.
+    match /securityAuditLogs/{logId} {
+      allow get, list: if isPrimaryOwner();
+
+      allow create: if isValidId(logId) &&
+        incoming().keys().hasAll([
+          'action', 'requestId', 'targetEmail', 'targetName',
+          'actorUid', 'actorEmail', 'actorRole', 'details', 'createdAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'action', 'requestId', 'targetEmail', 'targetName',
+          'actorUid', 'actorEmail', 'actorRole', 'details', 'createdAt'
+        ]) &&
+        isValidSecurityAuditLog(incoming()) &&
+        (
+          (
+            isPrimaryOwner() &&
+            incoming().actorUid == request.auth.uid &&
+            incoming().actorRole in ['OWNER', 'SYSTEM']
+          ) ||
+          (
+            incoming().action == 'RESET_REQUESTED' &&
+            incoming().actorRole == 'ADMIN_APPLICANT' &&
+            exists(/databases/$(database)/documents/passwordResetRequests/$(incoming().requestId)) &&
+            get(/databases/$(database)/documents/passwordResetRequests/$(incoming().requestId)).data.email == incoming().targetEmail &&
+            get(/databases/$(database)/documents/passwordResetRequests/$(incoming().requestId)).data.status == 'PENDING'
+          ) ||
+          (
+            incoming().action == 'RESET_LINK_SENT' &&
+            incoming().actorRole == 'ADMIN_APPLICANT' &&
+            exists(/databases/$(database)/documents/passwordResetRequests/$(incoming().requestId)) &&
+            get(/databases/$(database)/documents/passwordResetRequests/$(incoming().requestId)).data.email == incoming().targetEmail &&
+            get(/databases/$(database)/documents/passwordResetRequests/$(incoming().requestId)).data.status == 'APPROVED' &&
+            request.time <= get(/databases/$(database)/documents/passwordResetRequests/$(incoming().requestId)).data.expiresAt
+          ) ||
+          (
+            incoming().action == 'RESET_EXPIRED' &&
+            incoming().actorRole == 'SYSTEM' &&
+            exists(/databases/$(database)/documents/passwordResetRequests/$(incoming().requestId)) &&
+            get(/databases/$(database)/documents/passwordResetRequests/$(incoming().requestId)).data.email == incoming().targetEmail &&
+            get(/databases/$(database)/documents/passwordResetRequests/$(incoming().requestId)).data.expiresAt < request.time
+          )
+        );
+
+      allow update, delete: if false;
     }
   }
 }
