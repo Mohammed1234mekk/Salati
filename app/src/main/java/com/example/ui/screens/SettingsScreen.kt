@@ -3,7 +3,10 @@ package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -129,13 +133,17 @@ fun SettingsScreen(
     onEditName: (() -> Unit)? = null,
     offlineDownloads: Map<String, AudioDownloadState> = emptyMap(),
     offlineBytesUsed: Long = 0L,
+    customAdhanTick: Int = 0,
     onDownloadAdhkar: (String, Boolean) -> Unit = { _, _ -> },
     onDownloadAdhan: (String) -> Unit = {},
     onDeleteOfflineAudio: (String) -> Unit = {},
+    onImportCustomAdhan: (Uri, PrayerType?) -> Unit = { _, _ -> },
+    onDeleteCustomAdhan: (PrayerType?) -> Unit = {},
     onSelectCity: (CityPreset) -> Unit,
     onSelectMethod: (CalculationMethod) -> Unit,
     onSelectMadhab: (AsrMadhab) -> Unit,
     onSelectMuezzin: (String) -> Unit,
+    onSelectPrayerMuezzin: (PrayerType, String) -> Unit = { _, _ -> },
     onPreviewMuezzin: (String) -> Unit,
     onStopAudio: () -> Unit,
     onToggleOverlay: (Boolean) -> Unit,
@@ -199,10 +207,41 @@ fun SettingsScreen(
     var showMethodDialog by remember { mutableStateOf(false) }
     var showMadhabDialog by remember { mutableStateOf(false) }
     var showMuezzinDialog by remember { mutableStateOf(false) }
+    var muezzinPickerTarget by remember { mutableStateOf<PrayerType?>(null) }
+    var showPerPrayerMuezzinDialog by remember { mutableStateOf(false) }
     var showOffsetsDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showDownloadsDialog by remember { mutableStateOf(false) }
+    var showCustomAdhanTargetDialog by remember { mutableStateOf(false) }
+    var pendingCustomAdhanTarget by remember { mutableStateOf<PrayerType?>(null) }
+
+    val customAdhanPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onImportCustomAdhan(uri, pendingCustomAdhanTarget)
+        }
+    }
+
+    val customFajrFileName = remember(context, customAdhanTick) {
+        OfflineAudioManager.getCustomAdhanName(context, AudioCatalog.CUSTOM_FAJR_ADHAN_ID)
+    }
+    val customDefaultFileName = remember(context, customAdhanTick) {
+        OfflineAudioManager.getCustomAdhanName(context, AudioCatalog.CUSTOM_ADHAN_ID)
+    }
+    val formatVoiceLabel: (String) -> String = { id ->
+        val isEn = lang == AppLanguage.ENGLISH
+        when (id) {
+            AudioCatalog.CUSTOM_FAJR_ADHAN_ID -> customFajrFileName?.let {
+                if (isEn) "Phone: $it" else "من الهاتف: $it"
+            } ?: AudioCatalog.findMuezzin(id).displayName(lang)
+            AudioCatalog.CUSTOM_ADHAN_ID -> customDefaultFileName?.let {
+                if (isEn) "Phone: $it" else "من الهاتف: $it"
+            } ?: AudioCatalog.findMuezzin(id).displayName(lang)
+            else -> AudioCatalog.findMuezzin(id).displayName(lang)
+        }
+    }
 
     // Refresh permission states whenever returning from Android System Settings
     DisposableEffect(lifecycleOwner) {
@@ -257,10 +296,43 @@ fun SettingsScreen(
         }
     }
 
+    val refreshBatteryOptState: () -> Unit = {
+        isIgnoringBatteryOpt = runCatching {
+            val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as PowerManager
+            pm.isIgnoringBatteryOptimizations(context.packageName)
+        }.getOrDefault(false)
+    }
+
+    val batteryOptLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        refreshBatteryOptState()
+    }
+
     val openBatteryOptimizationSettings: () -> Unit = {
-        runCatching {
-            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-            context.startActivity(intent)
+        val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as PowerManager
+        val pkgName = context.packageName
+        if (runCatching { pm.isIgnoringBatteryOptimizations(pkgName) }.getOrDefault(false)) {
+            isIgnoringBatteryOpt = true
+        } else {
+            val packageUri = Uri.parse("package:$pkgName")
+            val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = packageUri
+            }
+            val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            val appDetailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = packageUri
+            }
+
+            try {
+                batteryOptLauncher.launch(directIntent)
+            } catch (_: Exception) {
+                try {
+                    batteryOptLauncher.launch(listIntent)
+                } catch (_: Exception) {
+                    runCatching { batteryOptLauncher.launch(appDetailsIntent) }
+                }
+            }
         }
     }
 
@@ -806,11 +878,19 @@ fun SettingsScreen(
                         PermissionStatusRow(
                             icon = Icons.Filled.Tune,
                             title = tr("العمل في الخلفية بدون قيود", "Unrestricted background"),
-                            desc = tr(
-                                "استثنِ «صلاتي» من تحسين البطارية لضمان انطلاق صوت الأذان والتطبيق مغلق",
-                                "Exclude Salati from battery optimization so Adhan rings when closed"
-                            ),
+                            desc = if (isIgnoringBatteryOpt) {
+                                tr(
+                                    "تم استثناء «صلاتي» من تحسين البطارية لضمان عمل الأذان والتطبيق مغلق",
+                                    "Salati is excluded from battery optimization for reliable Adhan alarms"
+                                )
+                            } else {
+                                tr(
+                                    "غير مفعّل · استثنِ «صلاتي» من تحسين البطارية لضمان انطلاق صوت الأذان والتطبيق مغلق",
+                                    "Disabled · Exclude Salati from battery optimization so Adhan rings when closed"
+                                )
+                            },
                             granted = isIgnoringBatteryOpt,
+                            grantedLabel = tr("تم التفعيل", "Enabled"),
                             onAction = openBatteryOptimizationSettings
                         )
 
@@ -916,10 +996,53 @@ fun SettingsScreen(
                     Column {
                         SettingsClickableRow(
                             icon = Icons.Filled.RecordVoiceOver,
-                            title = tr("صوت المؤذن", "Muezzin voice"),
-                            subtitle = AudioCatalog.findMuezzin(prefs.muezzinId).displayName(lang),
+                            title = tr("صوت أذان الفجر", "Fajr Adhan voice"),
+                            subtitle = formatVoiceLabel(prefs.muezzinIdFor(PrayerType.FAJR)),
+                            onClick = { muezzinPickerTarget = PrayerType.FAJR },
+                            testTag = "settings_fajr_muezzin_row"
+                        )
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        SettingsClickableRow(
+                            icon = Icons.Filled.RecordVoiceOver,
+                            title = tr("صوت الأذان لباقي الصلوات", "Other prayers Adhan voice"),
+                            subtitle = formatVoiceLabel(prefs.muezzinId),
                             onClick = { showMuezzinDialog = true },
                             testTag = "settings_muezzin_row"
+                        )
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        SettingsClickableRow(
+                            icon = Icons.Filled.UploadFile,
+                            title = tr("رفع صوت أذان من الهاتف", "Import Adhan audio from phone"),
+                            subtitle = tr(
+                                "محفوظ على هاتفك فقط — لا يُرفع للسحابة",
+                                "Saved on this device only — never uploaded to cloud"
+                            ),
+                            onClick = { showCustomAdhanTargetDialog = true },
+                            testTag = "settings_custom_adhan_import_row"
+                        )
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        val customCount = listOf(
+                            prefs.dhuhrMuezzinId,
+                            prefs.asrMuezzinId,
+                            prefs.maghribMuezzinId,
+                            prefs.ishaMuezzinId
+                        ).count { it.isNotBlank() }
+                        SettingsClickableRow(
+                            icon = Icons.Filled.Tune,
+                            title = tr("تخصيص صوت كل صلاة", "Customize each prayer voice"),
+                            subtitle = if (customCount > 0) {
+                                tr(
+                                    "تم تخصيص $customCount صلوات إضافية",
+                                    "$customCount additional prayers customized"
+                                )
+                            } else {
+                                tr(
+                                    "اختر مؤذناً مختلفاً للظهر أو العصر أو المغرب أو العشاء",
+                                    "Pick a different muezzin for Dhuhr, Asr, Maghrib, or Isha"
+                                )
+                            },
+                            onClick = { showPerPrayerMuezzinDialog = true },
+                            testTag = "settings_per_prayer_muezzin_row"
                         )
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         val downloadedCount = offlineDownloads.values.count { it.status == DownloadStatus.DOWNLOADED }
@@ -1103,15 +1226,238 @@ fun SettingsScreen(
     }
 
     // --- Dialogs ---
-    if (showMuezzinDialog) {
+    if (showPerPrayerMuezzinDialog) {
+        val obligatory = PrayerType.entries.filter { it.isObligatory }
         AlertDialog(
-            onDismissRequest = {
-                onStopAudio()
-                showMuezzinDialog = false
+            onDismissRequest = { showPerPrayerMuezzinDialog = false },
+            title = { Text(tr("صوت الأذان لكل صلاة", "Adhan voice per prayer")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    obligatory.forEach { type ->
+                        val activeId = prefs.muezzinIdFor(type)
+                        val activeName = formatVoiceLabel(activeId)
+                        val isUsingDefault = when (type) {
+                            PrayerType.DHUHR -> prefs.dhuhrMuezzinId.isBlank()
+                            PrayerType.ASR -> prefs.asrMuezzinId.isBlank()
+                            PrayerType.MAGHRIB -> prefs.maghribMuezzinId.isBlank()
+                            PrayerType.ISHA -> prefs.ishaMuezzinId.isBlank()
+                            else -> false
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { muezzinPickerTarget = type }
+                                .padding(horizontal = 8.dp, vertical = 12.dp)
+                                .testTag("prayer_voice_row_${type.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = type.displayName(lang),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (isUsingDefault) {
+                                        tr("الافتراضي: $activeName", "Default: $activeName")
+                                    } else {
+                                        activeName
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isUsingDefault) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Filled.RecordVoiceOver,
+                                contentDescription = tr("تغيير الصوت", "Change voice"),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
             },
-            title = { Text(tr("اختر صوت المؤذن", "Choose muezzin voice")) },
+            confirmButton = {
+                TextButton(onClick = { showPerPrayerMuezzinDialog = false }) {
+                    Text(tr("تم", "Done"))
+                }
+            }
+        )
+    }
+
+    val activeTargetPrayer = muezzinPickerTarget
+    if (showMuezzinDialog || activeTargetPrayer != null) {
+        val isPerPrayer = activeTargetPrayer != null
+        val allowUseDefault = activeTargetPrayer != null && activeTargetPrayer != PrayerType.FAJR
+        val rawOverride = when (activeTargetPrayer) {
+            PrayerType.DHUHR -> prefs.dhuhrMuezzinId
+            PrayerType.ASR -> prefs.asrMuezzinId
+            PrayerType.MAGHRIB -> prefs.maghribMuezzinId
+            PrayerType.ISHA -> prefs.ishaMuezzinId
+            PrayerType.FAJR -> prefs.fajrMuezzinId.ifBlank { prefs.muezzinId }
+            else -> prefs.muezzinId
+        }
+        val selectedVoiceId = if (isPerPrayer) rawOverride else prefs.muezzinId
+        val dialogTitle = when (activeTargetPrayer) {
+            PrayerType.FAJR -> tr("اختر صوت أذان الفجر", "Choose Fajr Adhan voice")
+            null -> tr("صوت الأذان لباقي الصلوات", "Default Adhan voice")
+            else -> tr(
+                "صوت أذان صلاة ${activeTargetPrayer.displayName(lang)}",
+                "${activeTargetPrayer.displayName(lang)} Adhan voice"
+            )
+        }
+        val dismissPicker = {
+            onStopAudio()
+            showMuezzinDialog = false
+            muezzinPickerTarget = null
+        }
+        val pickVoice: (String) -> Unit = { voiceId ->
+            if (activeTargetPrayer != null) {
+                onSelectPrayerMuezzin(activeTargetPrayer, voiceId)
+            } else {
+                onSelectMuezzin(voiceId)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = dismissPicker,
+            title = { Text(dialogTitle) },
             text = {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (allowUseDefault) {
+                        item(key = "use_default_voice") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { pickVoice("") }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                                    .testTag("muezzin_use_default_row"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = selectedVoiceId.isBlank(),
+                                    onClick = { pickVoice("") }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tr("نفس صوت باقي الصلوات", "Same as other prayers"),
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = formatVoiceLabel(prefs.muezzinId),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item(key = "custom_local_voice") {
+                        val customId = AudioCatalog.customMuezzinIdFor(activeTargetPrayer)
+                        val savedCustomName = if (customId == AudioCatalog.CUSTOM_FAJR_ADHAN_ID) {
+                            customFajrFileName
+                        } else {
+                            customDefaultFileName
+                        }
+                        val hasCustomFile = !savedCustomName.isNullOrBlank()
+                        val isPreviewingCustom = audioState.activeKey == "preview_$customId" &&
+                            (audioState.isPlaying || audioState.isBuffering)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .testTag("muezzin_custom_local_card")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (hasCustomFile) {
+                                            pickVoice(customId)
+                                        } else {
+                                            pendingCustomAdhanTarget = activeTargetPrayer
+                                            customAdhanPicker.launch("audio/*")
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = hasCustomFile && selectedVoiceId == customId,
+                                    enabled = hasCustomFile,
+                                    onClick = {
+                                        if (hasCustomFile) pickVoice(customId)
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tr("صوت من الهاتف (محلي فقط)", "Audio from phone (local only)"),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = if (hasCustomFile) {
+                                            "$savedCustomName · ${tr("لا يُرفع للسحابة", "Not uploaded")}"
+                                        } else {
+                                            tr("اختر MP3 / M4A / WAV من جهازك فقط", "Pick MP3 / M4A / WAV on this device only")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (hasCustomFile) {
+                                            SuccessJade
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        pendingCustomAdhanTarget = activeTargetPrayer
+                                        customAdhanPicker.launch("audio/*")
+                                    },
+                                    modifier = Modifier.testTag("muezzin_pick_custom_file")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.UploadFile,
+                                        contentDescription = tr("اختيار ملف صوتي من الهاتف", "Pick audio file from phone"),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                if (hasCustomFile) {
+                                    IconButton(
+                                        onClick = {
+                                            if (isPreviewingCustom) onStopAudio()
+                                            else onPreviewMuezzin(customId)
+                                        },
+                                        modifier = Modifier.testTag("muezzin_preview_custom")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPreviewingCustom) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                            contentDescription = tr("معاينة الصوت المحلي", "Preview custom audio"),
+                                            tint = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteCustomAdhan(activeTargetPrayer) },
+                                        modifier = Modifier.testTag("muezzin_delete_custom")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = tr("حذف الصوت المحلي", "Delete custom audio"),
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(AudioCatalog.muezzins, key = { it.id }) { voice ->
                         val isPreviewing = audioState.activeKey == "preview_${voice.id}" &&
                             (audioState.isPlaying || audioState.isBuffering)
@@ -1121,13 +1467,13 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSelectMuezzin(voice.id) }
+                                .clickable { pickVoice(voice.id) }
                                 .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
-                                selected = prefs.muezzinId == voice.id,
-                                onClick = { onSelectMuezzin(voice.id) }
+                                selected = selectedVoiceId == voice.id,
+                                onClick = { pickVoice(voice.id) }
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(voice.displayName(lang), style = MaterialTheme.typography.titleSmall)
@@ -1212,10 +1558,144 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    onStopAudio()
-                    showMuezzinDialog = false
-                }) { Text(tr("تم", "Done")) }
+                TextButton(onClick = dismissPicker) { Text(tr("تم", "Done")) }
+            }
+        )
+    }
+
+    if (showCustomAdhanTargetDialog) {
+        AlertDialog(
+            onDismissRequest = { showCustomAdhanTargetDialog = false },
+            title = { Text(tr("رفع صوت أذان من الهاتف", "Import Adhan from phone")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = tr(
+                            "يُحفظ الملف الصوتي على هاتفك أنت فقط ولا يُرفع إلى السحابة أو يظهر لأي مستخدم آخر.",
+                            "The audio file stays strictly on your phone and is never uploaded to the cloud."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = tr("أذان الفجر", "Fajr Adhan"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = customFajrFileName ?: tr("لم يتم اختيار ملف مخصص بعد", "No custom file yet"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (customFajrFileName != null) SuccessJade else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        showCustomAdhanTargetDialog = false
+                                        pendingCustomAdhanTarget = PrayerType.FAJR
+                                        customAdhanPicker.launch("audio/*")
+                                    },
+                                    modifier = Modifier.testTag("custom_adhan_pick_fajr")
+                                ) {
+                                    Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (customFajrFileName != null) tr("تغيير", "Change") else tr("اختيار ملف", "Choose"))
+                                }
+                                if (customFajrFileName != null) {
+                                    val isPlaying = audioState.activeKey == "preview_${AudioCatalog.CUSTOM_FAJR_ADHAN_ID}" && audioState.isPlaying
+                                    IconButton(
+                                        onClick = {
+                                            if (isPlaying) onStopAudio()
+                                            else onPreviewMuezzin(AudioCatalog.CUSTOM_FAJR_ADHAN_ID)
+                                        }
+                                    ) {
+                                        Icon(
+                                            if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                            contentDescription = tr("تشغيل", "Play"),
+                                            tint = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeleteCustomAdhan(PrayerType.FAJR) }) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = tr("حذف", "Delete"),
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = tr("باقي الصلوات (الظهر · العصر · المغرب · العشاء)", "Other prayers (Dhuhr · Asr · Maghrib · Isha)"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = customDefaultFileName ?: tr("لم يتم اختيار ملف مخصص بعد", "No custom file yet"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (customDefaultFileName != null) SuccessJade else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        showCustomAdhanTargetDialog = false
+                                        pendingCustomAdhanTarget = null
+                                        customAdhanPicker.launch("audio/*")
+                                    },
+                                    modifier = Modifier.testTag("custom_adhan_pick_default")
+                                ) {
+                                    Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (customDefaultFileName != null) tr("تغيير", "Change") else tr("اختيار ملف", "Choose"))
+                                }
+                                if (customDefaultFileName != null) {
+                                    val isPlaying = audioState.activeKey == "preview_${AudioCatalog.CUSTOM_ADHAN_ID}" && audioState.isPlaying
+                                    IconButton(
+                                        onClick = {
+                                            if (isPlaying) onStopAudio()
+                                            else onPreviewMuezzin(AudioCatalog.CUSTOM_ADHAN_ID)
+                                        }
+                                    ) {
+                                        Icon(
+                                            if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                            contentDescription = tr("تشغيل", "Play"),
+                                            tint = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeleteCustomAdhan(null) }) {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = tr("حذف", "Delete"),
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onStopAudio()
+                        showCustomAdhanTargetDialog = false
+                    }
+                ) {
+                    Text(tr("إغلاق", "Close"))
+                }
             }
         )
     }
@@ -1627,6 +2107,7 @@ private fun PermissionStatusRow(
     title: String,
     desc: String,
     granted: Boolean,
+    grantedLabel: String? = null,
     onAction: () -> Unit
 ) {
     Row(
@@ -1654,7 +2135,7 @@ private fun PermissionStatusRow(
                 shape = RoundedCornerShape(50.dp)
             ) {
                 Text(
-                    text = tr(stringResource(R.string.status_enabled), "Enabled"),
+                    text = grantedLabel ?: tr(stringResource(R.string.status_enabled), "Enabled"),
                     style = MaterialTheme.typography.labelSmall,
                     color = SuccessJade,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)

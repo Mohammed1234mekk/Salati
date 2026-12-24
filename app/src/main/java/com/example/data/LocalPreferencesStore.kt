@@ -37,6 +37,11 @@ class LocalPreferencesStore(private val context: Context) {
         val CALC_METHOD = stringPreferencesKey("calc_method")
         val ASR_MADHAB = stringPreferencesKey("asr_madhab")
         val MUEZZIN_ID = stringPreferencesKey("muezzin_id")
+        val FAJR_MUEZZIN_ID = stringPreferencesKey("fajr_muezzin_id")
+        val DHUHR_MUEZZIN_ID = stringPreferencesKey("dhuhr_muezzin_id")
+        val ASR_MUEZZIN_ID = stringPreferencesKey("asr_muezzin_id")
+        val MAGHRIB_MUEZZIN_ID = stringPreferencesKey("maghrib_muezzin_id")
+        val ISHA_MUEZZIN_ID = stringPreferencesKey("isha_muezzin_id")
         val ADHKAR_RECITER_ID = stringPreferencesKey("adhkar_reciter_id")
         val OVERLAY_ENABLED = booleanPreferencesKey("overlay_enabled")
         val AUTO_LOCATION_ENABLED = booleanPreferencesKey("auto_location_enabled")
@@ -94,6 +99,11 @@ class LocalPreferencesStore(private val context: Context) {
             asrMadhab = enumValues<AsrMadhab>()
                 .firstOrNull { it.name == p[Keys.ASR_MADHAB] } ?: AsrMadhab.SHAFI,
             muezzinId = p[Keys.MUEZZIN_ID] ?: "alafasy",
+            fajrMuezzinId = p[Keys.FAJR_MUEZZIN_ID] ?: "alafasy_day",
+            dhuhrMuezzinId = p[Keys.DHUHR_MUEZZIN_ID] ?: "",
+            asrMuezzinId = p[Keys.ASR_MUEZZIN_ID] ?: "",
+            maghribMuezzinId = p[Keys.MAGHRIB_MUEZZIN_ID] ?: "",
+            ishaMuezzinId = p[Keys.ISHA_MUEZZIN_ID] ?: "",
             adhkarReciterId = p[Keys.ADHKAR_RECITER_ID] ?: "alafasy",
             overlayEnabled = p[Keys.OVERLAY_ENABLED] ?: false,
             autoLocationEnabled = p[Keys.AUTO_LOCATION_ENABLED] ?: true,
@@ -119,8 +129,16 @@ class LocalPreferencesStore(private val context: Context) {
         )
     }
 
+    private fun resolveStoredCityTimeZone(p: androidx.datastore.preferences.core.Preferences): TimeZone {
+        val cityName = p[Keys.CITY_NAME] ?: "القاهرة"
+        val tzId = p[Keys.TIMEZONE_ID]
+            ?: PresetCities.findByName(cityName)?.timeZoneId
+            ?: TimeZone.getDefault().id
+        return TimeZone.getTimeZone(tzId)
+    }
+
     val todayLogFlow: Flow<DailyPrayerLog> = context.salatiDataStore.data.map { p ->
-        val today = PrayerTimeCalculator.todayDateKey()
+        val today = PrayerTimeCalculator.todayDateKey(System.currentTimeMillis(), resolveStoredCityTimeZone(p))
         if (p[Keys.LOG_DATE] != today) {
             DailyPrayerLog(dateKey = today)
         } else {
@@ -187,6 +205,19 @@ class LocalPreferencesStore(private val context: Context) {
 
     suspend fun updateMuezzin(id: String) {
         context.salatiDataStore.edit { p -> p[Keys.MUEZZIN_ID] = id }
+    }
+
+    suspend fun updatePrayerMuezzin(type: PrayerType, id: String) {
+        context.salatiDataStore.edit { p ->
+            when (type) {
+                PrayerType.FAJR -> p[Keys.FAJR_MUEZZIN_ID] = id
+                PrayerType.DHUHR -> p[Keys.DHUHR_MUEZZIN_ID] = id
+                PrayerType.ASR -> p[Keys.ASR_MUEZZIN_ID] = id
+                PrayerType.MAGHRIB -> p[Keys.MAGHRIB_MUEZZIN_ID] = id
+                PrayerType.ISHA -> p[Keys.ISHA_MUEZZIN_ID] = id
+                PrayerType.SUNRISE -> p[Keys.MUEZZIN_ID] = id
+            }
+        }
     }
 
     suspend fun updateAdhkarReciter(id: String) {
@@ -286,8 +317,8 @@ class LocalPreferencesStore(private val context: Context) {
     }
 
     suspend fun setPrayerCompleted(type: PrayerType, done: Boolean): DailyPrayerLog {
-        val today = PrayerTimeCalculator.todayDateKey()
         context.salatiDataStore.edit { p ->
+            val today = PrayerTimeCalculator.todayDateKey(System.currentTimeMillis(), resolveStoredCityTimeZone(p))
             if (p[Keys.LOG_DATE] != today) {
                 p[Keys.LOG_DATE] = today
                 p[Keys.LOG_FAJR] = false
@@ -311,8 +342,8 @@ class LocalPreferencesStore(private val context: Context) {
     }
 
     suspend fun setAdhkarCompleted(isMorning: Boolean, done: Boolean): DailyPrayerLog {
-        val today = PrayerTimeCalculator.todayDateKey()
         context.salatiDataStore.edit { p ->
+            val today = PrayerTimeCalculator.todayDateKey(System.currentTimeMillis(), resolveStoredCityTimeZone(p))
             if (p[Keys.LOG_DATE] != today) {
                 p[Keys.LOG_DATE] = today
                 p[Keys.LOG_FAJR] = false
@@ -330,9 +361,9 @@ class LocalPreferencesStore(private val context: Context) {
     }
 
     suspend fun applySyncedLog(log: DailyPrayerLog) {
-        val today = PrayerTimeCalculator.todayDateKey()
-        if (log.dateKey != today) return
         context.salatiDataStore.edit { p ->
+            val today = PrayerTimeCalculator.todayDateKey(System.currentTimeMillis(), resolveStoredCityTimeZone(p))
+            if (log.dateKey != today) return@edit
             p[Keys.LOG_DATE] = today
             p[Keys.LOG_FAJR] = log.fajrDone
             p[Keys.LOG_DHUHR] = log.dhuhrDone

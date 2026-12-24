@@ -247,7 +247,7 @@ class AdhanForegroundService : Service() {
                 )
                 setVolume(1.0f, 1.0f)
                 when {
-                    localFile != null && !(prayerType == PrayerType.FAJR && voice.id == "alafasy") -> {
+                    localFile != null -> {
                         FileInputStream(localFile).use { fis ->
                             setDataSource(fis.fd)
                         }

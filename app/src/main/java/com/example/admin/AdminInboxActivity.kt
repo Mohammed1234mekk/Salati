@@ -1593,6 +1593,7 @@ private fun AdminInboxMainScreen(
                         ownerDisplayName = adminProfile.fullName,
                         ownerPhone = adminProfile.phoneE164,
                         ownerPhotoUrl = ownerPhotoUrl,
+                        ownerUid = Firebase.auth.currentUser?.uid.orEmpty(),
                         isActionBusy = isAdminBusy,
                         actionError = adminErrorMsg,
                         initialSubTab = monitoringInitialSubTab,
@@ -1622,6 +1623,30 @@ private fun AdminInboxMainScreen(
                                     .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذر تحديث حالة الحساب" }
                                 isAdminBusy = false
                             }
+                        },
+                        onRevokeAdmin = { email, reassignToUid, reassignToName ->
+                            isAdminBusy = true
+                            adminErrorMsg = null
+                            scope.launch {
+                                repository.removeAdmin(email, reassignToUid, reassignToName)
+                                    .onSuccess { movedCount ->
+                                        val msg = if (movedCount > 0) {
+                                            if (!reassignToUid.isNullOrBlank()) {
+                                                "تم إلغاء الأدمن ونقل $movedCount محادثة إلى ${reassignToName ?: "الأدمن المحدد"}"
+                                            } else {
+                                                "تم إلغاء الأدمن ونقل $movedCount محادثة إلى قائمة غير معيّنة"
+                                            }
+                                        } else {
+                                            "تم إلغاء صلاحية الأدمن وسحب التوثيق فوراً"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    }
+                                    .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذّر إلغاء صلاحية الأدمن" }
+                                isAdminBusy = false
+                            }
+                        },
+                        loadOpenThreadsCount = { targetUid ->
+                            repository.countOpenThreadsAssignedTo(targetUid)
                         },
                         passwordResetRequests = passwordResetRequests,
                         securityAuditLogs = securityAuditLogs,
@@ -1710,6 +1735,13 @@ private fun AdminInboxMainScreen(
                         unreadCount = threads.count { it.hasUnreadForAdmin },
                         forumPostsCount = forumPostsCount,
                         onChangePin = { showChangePinDialog = true },
+                        isPrimaryOwner = isPrimaryOwner,
+                        onOpenPrayerAndDateControl = if (isPrimaryOwner) {
+                            {
+                                monitoringInitialSubTab = 5
+                                selectedTab = 3
+                            }
+                        } else null,
                         modifier = Modifier.weight(1f)
                     )
                 } else if (selectedTab == 1) {
@@ -2296,7 +2328,15 @@ private fun AdminInboxMainScreen(
                 adminErrorMsg = null
                 scope.launch {
                     repository.removeAdmin(email)
-                        .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذر حذف المشرف" }
+                        .onSuccess { movedCount ->
+                            val msg = if (movedCount > 0) {
+                                "تم إلغاء الأدمن ونقل $movedCount محادثة مفتوحة إلى قائمة غير معيّنة"
+                            } else {
+                                "تم إلغاء صلاحية الأدمن وسحب التوثيق فوراً"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                        .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذر إلغاء المشرف" }
                     isAdminBusy = false
                 }
             },

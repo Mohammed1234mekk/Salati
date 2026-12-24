@@ -7,10 +7,12 @@ import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -24,6 +26,7 @@ import kotlinx.coroutines.tasks.await
 @Keep
 @IgnoreExtraProperties
 data class ServerConfigDoc(
+    @get:PropertyName("isMaintenanceMode")
     val isMaintenanceMode: Boolean = false,
     val maintenanceMessage: String = "",
     val forumEnabled: Boolean = true,
@@ -32,6 +35,21 @@ data class ServerConfigDoc(
     val updatedByUid: String = "",
     val updatedAt: Timestamp? = null
 )
+
+private fun DocumentSnapshot.toServerConfigDoc(): ServerConfigDoc {
+    if (!exists()) return ServerConfigDoc()
+    return ServerConfigDoc(
+        // Read raw field name explicitly so Kotlin's JavaBean `is*` getter naming
+        // can never silently reset isMaintenanceMode back to false.
+        isMaintenanceMode = getBoolean("isMaintenanceMode") ?: getBoolean("maintenanceMode") ?: false,
+        maintenanceMessage = getString("maintenanceMessage").orEmpty(),
+        forumEnabled = getBoolean("forumEnabled") ?: true,
+        supportEnabled = getBoolean("supportEnabled") ?: true,
+        broadcastMessage = getString("broadcastMessage").orEmpty(),
+        updatedByUid = getString("updatedByUid").orEmpty(),
+        updatedAt = getTimestamp("updatedAt")
+    )
+}
 
 /**
  * Live real-time cloud server configuration repository backed by Firestore
@@ -55,9 +73,7 @@ class ServerConfigRepository(
         emitAll(
             configRef()
                 .snapshots()
-                .map { snapshot ->
-                    snapshot.toObject(ServerConfigDoc::class.java) ?: ServerConfigDoc()
-                }
+                .map { snapshot -> snapshot.toServerConfigDoc() }
                 .catch { error ->
                     val fsError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -70,6 +86,17 @@ class ServerConfigRepository(
                     throw error
                 }
         )
+    }
+
+    suspend fun fetchConfigFromServer(): Result<ServerConfigDoc> {
+        return try {
+            val snap = configRef().get(Source.SERVER).await()
+            Result.success(snap.toServerConfigDoc())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     suspend fun updateConfig(

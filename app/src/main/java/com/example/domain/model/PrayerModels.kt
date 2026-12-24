@@ -116,6 +116,11 @@ data class UserPreferences(
     val calculationMethod: CalculationMethod = CalculationMethod.EGYPT,
     val asrMadhab: AsrMadhab = AsrMadhab.SHAFI,
     val muezzinId: String = "alafasy",
+    val fajrMuezzinId: String = "alafasy_day",
+    val dhuhrMuezzinId: String = "",
+    val asrMuezzinId: String = "",
+    val maghribMuezzinId: String = "",
+    val ishaMuezzinId: String = "",
     val adhkarReciterId: String = "alafasy",
     val overlayEnabled: Boolean = false,
     val autoLocationEnabled: Boolean = true,
@@ -137,6 +142,15 @@ data class UserPreferences(
     val maghribOffsetMin: Int = 0,
     val ishaOffsetMin: Int = 0
 ) {
+    fun muezzinIdFor(type: PrayerType): String = when (type) {
+        PrayerType.FAJR -> fajrMuezzinId.ifBlank { muezzinId }
+        PrayerType.DHUHR -> dhuhrMuezzinId.ifBlank { muezzinId }
+        PrayerType.ASR -> asrMuezzinId.ifBlank { muezzinId }
+        PrayerType.MAGHRIB -> maghribMuezzinId.ifBlank { muezzinId }
+        PrayerType.ISHA -> ishaMuezzinId.ifBlank { muezzinId }
+        PrayerType.SUNRISE -> muezzinId
+    }
+
     fun isAlertEnabled(type: PrayerType): Boolean = when (type) {
         PrayerType.FAJR -> fajrAlert
         PrayerType.SUNRISE -> sunriseAlert

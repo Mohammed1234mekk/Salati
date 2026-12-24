@@ -406,28 +406,117 @@ exports.manageApprovedAdminEmail = onCall(async (request) => {
 
   if (action === "DELETE") {
     const email = normalizeEmail(request.data?.email);
-    if (email === PRIMARY_OWNER_EMAIL) {
-      throw new HttpsError("permission-denied", "Cannot delete primary owner.");
-    }
-    const adminRef = db().collection("admins").doc(email);
-    const snap = await adminRef.get();
-    const activatedUid = snap.exists ? snap.data()?.activatedUid : null;
-
-    const batch = db().batch();
-    batch.delete(adminRef);
-    batch.delete(db().collection("approvedAdminEmails").doc(sha256Hex(email)));
-    if (activatedUid) {
-      batch.delete(db().collection("verifiedAdmins").doc(activatedUid));
-    }
-    await batch.commit();
-
-    if (activatedUid) {
-      await admin.auth().setCustomUserClaims(activatedUid, {});
-      await admin.auth().revokeRefreshTokens(activatedUid);
-    }
-    return { ok: true, revokedUid: activatedUid || null };
+    const reassignToUid = String(request.data?.reassignToUid || "").trim().slice(0, 128);
+    const reassignToName = String(request.data?.reassignToName || "").trim().slice(0, 80);
+    return performAdminRevocation(owner, email, reassignToUid, reassignToName);
   }
 
   throw new HttpsError("invalid-argument", "Action must be ADD, EDIT, or DELETE.");
 });
+
+async function performAdminRevocation(owner, email, reassignToUid, reassignToName) {
+  if (email === PRIMARY_OWNER_EMAIL) {
+    throw new HttpsError("permission-denied", "Cannot revoke primary owner.");
+  }
+
+  const adminRef = db().collection("admins").doc(email);
+  const snap = await adminRef.get();
+  const adminData = snap.exists ? snap.data() || {} : {};
+  const targetName = String(adminData.displayName || email.split("@")[0]).slice(0, 80);
+  let targetUid = String(adminData.activatedUid || "").trim();
+
+  const reqSnap = await db()
+    .collection("adminRequests")
+    .where("email", "==", email)
+    .get();
+  if (!targetUid && !reqSnap.empty) {
+    targetUid = reqSnap.docs[0].id;
+  }
+
+  const safeReassignUid = reassignToUid && reassignToUid !== targetUid ? reassignToUid : "";
+  const safeReassignName = safeReassignUid ? (reassignToName || "أدمن") : "";
+
+  let reassignedCount = 0;
+  if (targetUid) {
+    const threadsSnap = await db()
+      .collection("supportThreads")
+      .where("assignedAdminUid", "==", targetUid)
+      .get();
+    const openThreads = threadsSnap.docs.filter((doc) => doc.data()?.status !== "CLOSED");
+
+    // Batch updates safely (max 450 per batch to leave room under Firestore's 500 limit)
+    for (let i = 0; i < openThreads.length; i += 450) {
+      const chunk = openThreads.slice(i, i + 450);
+      const tBatch = db().batch();
+      for (const doc of chunk) {
+        tBatch.update(doc.ref, {
+          assignedAdminUid: safeReassignUid,
+          assignedAdminName: safeReassignName,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+      await tBatch.commit();
+      reassignedCount += chunk.length;
+    }
+  }
+
+  const revokeBatch = db().batch();
+  revokeBatch.delete(adminRef);
+  revokeBatch.delete(db().collection("approvedAdminEmails").doc(sha256Hex(email)));
+  if (targetUid) {
+    revokeBatch.delete(db().collection("verifiedAdmins").doc(targetUid));
+  }
+  for (const rDoc of reqSnap.docs) {
+    revokeBatch.update(rDoc.ref, {
+      status: "SUSPENDED",
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  }
+  await revokeBatch.commit();
+
+  if (targetUid) {
+    try {
+      await admin.auth().setCustomUserClaims(targetUid, {});
+      await admin.auth().revokeRefreshTokens(targetUid);
+    } catch (err) {
+      // User may not have signed in / may have been removed from Auth already.
+      console.warn("Auth revocation warning for", targetUid, err?.message || err);
+    }
+  }
+
+  const revId = "rev_" + crypto.randomBytes(12).toString("hex");
+  const reassignNote = safeReassignUid
+    ? `نقل ${reassignedCount} محادثة مفتوحة إلى ${safeReassignName}`
+    : `نقل ${reassignedCount} محادثة مفتوحة إلى قائمة غير معيّنة`;
+  await writeAuditLog({
+    action: "ADMIN_REVOKED",
+    requestId: revId,
+    targetEmail: email,
+    targetName,
+    actorUid: owner.uid,
+    actorEmail: owner.email,
+    actorRole: "OWNER",
+    details: `ألغى المالك صلاحية الأدمن وأبطل جلساته (${reassignNote})`,
+  });
+
+  return {
+    ok: true,
+    revokedUid: targetUid || null,
+    reassignedCount,
+    reassignedTo: safeReassignUid || null,
+  };
+}
+
+/**
+ * 8) Dedicated Owner-only callable to revoke an approved admin, immediately invalidate
+ * custom claims & sessions, preserve & reassign open support conversations, and log audit entry.
+ */
+exports.revokeAdminRole = onCall(async (request) => {
+  const owner = assertPrimaryOwner(request.auth);
+  const email = normalizeEmail(request.data?.email);
+  const reassignToUid = String(request.data?.reassignToUid || "").trim().slice(0, 128);
+  const reassignToName = String(request.data?.reassignToName || "").trim().slice(0, 80);
+  return performAdminRevocation(owner, email, reassignToUid, reassignToName);
+});
+
 

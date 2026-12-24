@@ -403,6 +403,57 @@ test("Server config (appConfig/serverStatus) is publicly readable and strictly a
   await assertFails(ownerDb.collection("appConfig").doc("serverStatus").delete());
 });
 
+test("Prayer and date overrides (appConfig/prayerOverrides) are publicly readable and strictly Primary Owner-writable", async () => {
+  const now = new Date(Date.now() - 2000);
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const coAdminDb = testEnv.authenticatedContext("co_admin_uid", {
+    email: "coadmin@example.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+
+  const validOverrides = (uid, overrides = {}) => ({
+    fajrOffsetMin: 2,
+    sunriseOffsetMin: 0,
+    dhuhrOffsetMin: -1,
+    asrOffsetMin: 0,
+    maghribOffsetMin: 0,
+    ishaOffsetMin: 0,
+    fajrFixedTime: "05:15",
+    sunriseFixedTime: "",
+    dhuhrFixedTime: "",
+    asrFixedTime: "",
+    maghribFixedTime: "",
+    ishaFixedTime: "",
+    hijriDayOffset: 1,
+    gregorianDayOffset: 0,
+    updatedByUid: uid,
+    updatedAt: now,
+    ...overrides,
+  });
+
+  // Unauthenticated, normal users, and even regular co-admins CANNOT modify prayer/date overrides
+  await assertFails(anonDb.collection("appConfig").doc("prayerOverrides").set(validOverrides("anon")));
+  await assertFails(aliceDb.collection("appConfig").doc("prayerOverrides").set(validOverrides(ALICE_UID)));
+  await assertFails(coAdminDb.collection("appConfig").doc("prayerOverrides").set(validOverrides("co_admin_uid")));
+
+  // Primary Owner succeeds with valid offsets and HH:mm fixed time
+  await assertSucceeds(ownerDb.collection("appConfig").doc("prayerOverrides").set(validOverrides(ADMIN_UID)));
+
+  // Reject out-of-range offsets and malformed fixed times even from Owner
+  await assertFails(ownerDb.collection("appConfig").doc("prayerOverrides").set(validOverrides(ADMIN_UID, { fajrOffsetMin: 999 })));
+  await assertFails(ownerDb.collection("appConfig").doc("prayerOverrides").set(validOverrides(ADMIN_UID, { hijriDayOffset: 45 })));
+  await assertFails(ownerDb.collection("appConfig").doc("prayerOverrides").set(validOverrides(ADMIN_UID, { fajrFixedTime: "25:99" })));
+
+  // Anyone can read the live prayerOverrides doc, but listing or deleting is denied
+  await assertSucceeds(anonDb.collection("appConfig").doc("prayerOverrides").get());
+  await assertSucceeds(aliceDb.collection("appConfig").doc("prayerOverrides").get());
+  await assertFails(ownerDb.collection("appConfig").get());
+  await assertFails(ownerDb.collection("appConfig").doc("prayerOverrides").delete());
+});
+
 test("Admin waitlist requests restrict self-approval, listing, and approval strictly to primary owner", async () => {
   const now = new Date(Date.now() - 3000);
   const REQ_UID = "waitlist_user_1";
@@ -1233,3 +1284,140 @@ test("Multi-conversation Live Support Chat isolates users, blocks CLOSED writes,
   );
 });
 
+test("Security audit logs accept Owner-only ADMIN_REVOKED and ADMIN_SUSPENDED entries with rev_ IDs", async () => {
+  const now = new Date(Date.now() - 2000);
+  const CO_EMAIL = "revoked.admin@gmail.com";
+  const REV_ID = "rev_0123456789abcdef0123";
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const coAdminDb = testEnv.authenticatedContext("co_admin_uid", {
+    email: "coadmin@gmail.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+
+  const revokedLog = (actorUid, actorEmail, actorRole, action = "ADMIN_REVOKED") => ({
+    action,
+    requestId: REV_ID,
+    targetEmail: CO_EMAIL,
+    targetName: "أدمن سابق",
+    actorUid,
+    actorEmail,
+    actorRole,
+    details: "تم إلغاء الصلاحية وإعادة تعيين المحادثات",
+    createdAt: now,
+  });
+
+  // Non-owners cannot write ADMIN_REVOKED or ADMIN_SUSPENDED logs
+  await assertFails(
+    aliceDb.collection("securityAuditLogs").doc("log_rev_bad_1").set(
+      revokedLog(ALICE_UID, "alice@example.com", "OWNER")
+    )
+  );
+  await assertFails(
+    coAdminDb.collection("securityAuditLogs").doc("log_rev_bad_2").set(
+      revokedLog("co_admin_uid", "coadmin@gmail.com", "OWNER")
+    )
+  );
+
+  // Malformed requestId rejected even for Primary Owner
+  await assertFails(
+    ownerDb.collection("securityAuditLogs").doc("log_rev_bad_id").set({
+      ...revokedLog(ADMIN_UID, ADMIN_EMAIL, "OWNER"),
+      requestId: "bad_id",
+    })
+  );
+
+  // Primary Owner succeeds for both ADMIN_REVOKED and ADMIN_SUSPENDED
+  await assertSucceeds(
+    ownerDb.collection("securityAuditLogs").doc("log_rev_ok_1").set(
+      revokedLog(ADMIN_UID, ADMIN_EMAIL, "OWNER", "ADMIN_REVOKED")
+    )
+  );
+  await assertSucceeds(
+    ownerDb.collection("securityAuditLogs").doc("log_susp_ok_1").set(
+      revokedLog(ADMIN_UID, ADMIN_EMAIL, "OWNER", "ADMIN_SUSPENDED")
+    )
+  );
+});
+
+test("Forum posts support LINK, IMAGE, and VIDEO Firebase Storage fields while rejecting insecure URLs", async () => {
+  const now = new Date(Date.now() - 2000);
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+
+  // Valid external LINK post
+  await assertSucceeds(
+    ownerDb.collection("forumPosts").doc("post_link_1").set({
+      authorId: ADMIN_UID,
+      authorName: "إدارة صلاتي",
+      text: "مقال نافع",
+      mediaKind: "LINK",
+      linkUrl: "https://example.com/article",
+      linkTitle: "اقرأ المقال كاملاً",
+      createdAt: now,
+    })
+  );
+
+  // Valid IMAGE post stored in Firebase Storage
+  await assertSucceeds(
+    ownerDb.collection("forumPosts").doc("post_img_1").set({
+      authorId: ADMIN_UID,
+      authorName: "إدارة صلاتي",
+      text: "صورة المسجد",
+      mediaKind: "IMAGE",
+      mediaUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/forum%2Fimages%2F1.jpg?alt=media",
+      mediaStoragePath: "forum/images/1.jpg",
+      createdAt: now,
+    })
+  );
+
+  // Valid VIDEO post stored in Firebase Storage with thumbnail & duration
+  await assertSucceeds(
+    ownerDb.collection("forumPosts").doc("post_vid_1").set({
+      authorId: ADMIN_UID,
+      authorName: "إدارة صلاتي",
+      text: "مقطع تلاوة",
+      mediaKind: "VIDEO",
+      mediaUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/forum%2Fvideos%2F1.mp4?alt=media",
+      mediaStoragePath: "forum/videos/1.mp4",
+      thumbnailUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/forum%2Fthumbnails%2F1.jpg?alt=media",
+      videoDurationMs: 45000,
+      createdAt: now,
+    })
+  );
+
+  // Insecure http:// linkUrl and mediaUrl rejected
+  await assertFails(
+    ownerDb.collection("forumPosts").doc("post_bad_http_link").set({
+      authorId: ADMIN_UID,
+      authorName: "إدارة صلاتي",
+      text: "رابط غير آمن",
+      mediaKind: "LINK",
+      linkUrl: "http://example.com/article",
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    ownerDb.collection("forumPosts").doc("post_bad_http_media").set({
+      authorId: ADMIN_UID,
+      authorName: "إدارة صلاتي",
+      text: "صورة غير آمنة",
+      mediaKind: "IMAGE",
+      mediaUrl: "http://example.com/img.jpg",
+      mediaStoragePath: "forum/images/bad.jpg",
+      createdAt: now,
+    })
+  );
+  // Storage path outside forum/ rejected
+  await assertFails(
+    ownerDb.collection("forumPosts").doc("post_bad_path").set({
+      authorId: ADMIN_UID,
+      authorName: "إدارة صلاتي",
+      text: "مسار غير مسموح",
+      mediaKind: "IMAGE",
+      mediaUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/private%2F1.jpg?alt=media",
+      mediaStoragePath: "private/1.jpg",
+      createdAt: now,
+    })
+  );
+});

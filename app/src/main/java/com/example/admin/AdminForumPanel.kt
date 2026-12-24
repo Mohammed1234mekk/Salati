@@ -1,10 +1,12 @@
 package com.example.admin
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.widget.MediaController
+import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,14 +35,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -48,6 +54,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -57,6 +64,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -76,10 +85,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
 import com.example.data.ForumPostDoc
 import com.example.data.ForumRepository
+import com.example.data.ForumUrlKind
 import com.example.data.LocalForumPost
 import com.example.data.SupportChatRepository
+import com.example.ui.theme.SuccessJade
+import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.WarmGoldGlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
@@ -93,8 +107,9 @@ import java.util.UUID
 
 /**
  * Publisher and manager for the Salati community forum inside «إدارة صلاتي».
- * In cloud mode (verified admin), posts publish directly to Firestore /forumPosts.
- * In local mode (no Google account), posts save strictly to this device for preview.
+ * Supports text, gallery photos, camera capture (FileProvider, zero storage permissions),
+ * gallery videos with thumbnail & duration preview, Firebase Storage upload progress + retry,
+ * and strict distinction between direct playable video URLs vs external web links.
  */
 @Composable
 fun AdminForumPanel(
@@ -107,11 +122,18 @@ fun AdminForumPanel(
     val timeFmt = remember { SimpleDateFormat("d MMM · h:mm a", Locale("ar")) }
 
     var postText by remember { mutableStateOf("") }
-    var videoUrlInput by remember { mutableStateOf("") }
+    var urlInput by remember { mutableStateOf("") }
+    var linkTitleInput by remember { mutableStateOf("") }
     var pickedMediaFile by remember { mutableStateOf<File?>(null) }
     var pickedMediaKind by remember { mutableStateOf("NONE") }
+    var pickedVideoDurationMs by remember { mutableLongStateOf(0L) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+
     var isPreparingMedia by remember { mutableStateOf(false) }
     var isPublishing by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableFloatStateOf(0f) }
+    var uploadStageLabel by remember { mutableStateOf("") }
+    var canRetryUpload by remember { mutableStateOf(false) }
     var feedbackError by remember { mutableStateOf<String?>(null) }
     var feedbackSuccess by remember { mutableStateOf<String?>(null) }
 
@@ -119,7 +141,12 @@ fun AdminForumPanel(
     var localPosts by remember { mutableStateOf<List<LocalForumPost>>(emptyList()) }
     var deleteTargetCloud by remember { mutableStateOf<ForumPostDoc?>(null) }
     var deleteTargetLocal by remember { mutableStateOf<LocalForumPost?>(null) }
-    var previewVideoPath by remember { mutableStateOf<String?>(null) }
+    var previewVideoSource by remember { mutableStateOf<String?>(null) }
+
+    val classifiedUrlKind = remember(urlInput) {
+        val clean = urlInput.trim()
+        if (clean.isEmpty()) null else ForumRepository.classifyUrl(clean)
+    }
 
     LaunchedEffect(cloudRepository) {
         if (cloudRepository != null) {
@@ -139,13 +166,45 @@ fun AdminForumPanel(
             isPreparingMedia = true
             feedbackError = null
             feedbackSuccess = null
+            canRetryUpload = false
             val file = ForumRepository.copyUriToForumMedia(context, uri, forceVideo = false)
             isPreparingMedia = false
             if (file != null) {
                 pickedMediaFile = file
                 pickedMediaKind = "IMAGE"
+                pickedVideoDurationMs = 0L
             } else {
                 feedbackError = "تعذّر تجهيز الصورة"
+            }
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val captured = pendingCameraFile
+        pendingCameraFile = null
+        if (!success || captured == null || !captured.exists() || captured.length() <= 0L) {
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            isPreparingMedia = true
+            feedbackError = null
+            feedbackSuccess = null
+            canRetryUpload = false
+            val saved = ForumRepository.copyUriToForumMedia(
+                context,
+                Uri.fromFile(captured),
+                forceVideo = false
+            )
+            runCatching { captured.delete() }
+            isPreparingMedia = false
+            if (saved != null) {
+                pickedMediaFile = saved
+                pickedMediaKind = "IMAGE"
+                pickedVideoDurationMs = 0L
+            } else {
+                feedbackError = "تعذّر حفظ الصورة الملتقطة"
             }
         }
     }
@@ -158,58 +217,149 @@ fun AdminForumPanel(
             isPreparingMedia = true
             feedbackError = null
             feedbackSuccess = null
+            canRetryUpload = false
             val file = ForumRepository.copyUriToForumMedia(context, uri, forceVideo = true)
+            val duration = if (file != null) ForumRepository.extractVideoDurationMs(file) else 0L
             isPreparingMedia = false
             if (file != null) {
                 pickedMediaFile = file
                 pickedMediaKind = "VIDEO"
+                pickedVideoDurationMs = duration
             } else {
                 feedbackError = "تعذّر تجهيز الفيديو"
             }
         }
     }
 
+    val launchCamera: () -> Unit = {
+        runCatching {
+            val file = ForumRepository.createCameraCaptureFile(context)
+            val authority = "${context.packageName}.fileprovider"
+            val uri = FileProvider.getUriForFile(context, authority, file)
+            pendingCameraFile = file
+            cameraLauncher.launch(uri)
+        }.onFailure {
+            pendingCameraFile = null
+            feedbackError = "تعذّر فتح الكاميرا على هذا الجهاز"
+        }
+    }
+
     val handlePublish: () -> Unit = {
         val cleanText = postText.trim()
-        val cleanUrl = videoUrlInput.trim()
+        val cleanUrl = urlInput.trim()
+        val cleanLinkTitle = linkTitleInput.trim()
         val mediaFile = pickedMediaFile
+        val urlKind = if (cleanUrl.isNotEmpty()) ForumRepository.classifyUrl(cleanUrl) else null
+
         val effectiveKind = when {
             pickedMediaKind == "IMAGE" && mediaFile != null -> "IMAGE"
             pickedMediaKind == "VIDEO" && mediaFile != null -> "VIDEO"
-            cleanUrl.isNotEmpty() -> "VIDEO"
+            urlKind == ForumUrlKind.DIRECT_VIDEO -> "VIDEO"
+            urlKind == ForumUrlKind.EXTERNAL_LINK -> "LINK"
             else -> "NONE"
         }
 
         when {
             cleanText.isEmpty() && mediaFile == null && cleanUrl.isEmpty() ->
-                feedbackError = "اكتب نصاً أو اختر صورة أو فيديو قبل النشر"
-            cleanUrl.isNotEmpty() && !ForumRepository.isSafeHttpsVideoUrl(cleanUrl) ->
-                feedbackError = "رابط الفيديو يجب أن يبدأ بـ https:// ويكون صحيحاً"
+                feedbackError = "اكتب نصاً أو اختر صورة أو فيديو أو رابطاً قبل النشر"
+            cleanUrl.isNotEmpty() && urlKind == ForumUrlKind.INVALID ->
+                feedbackError = "الرابط غير صحيح — يجب أن يبدأ بـ https:// ويحتوي على نطاق صالح"
             else -> {
                 feedbackError = null
                 feedbackSuccess = null
+                canRetryUpload = false
                 isPublishing = true
+                uploadProgress = 0f
+                uploadStageLabel = ""
+
                 scope.launch {
                     if (cloudRepository != null) {
-                        val b64 = if (effectiveKind == "IMAGE" && mediaFile != null) {
-                            SupportChatRepository.compressFileToBase64(mediaFile)
-                        } else {
-                            null
+                        var uploadedMediaUrl: String? = null
+                        var uploadedStoragePath: String? = null
+                        var uploadedThumbUrl: String? = null
+                        var legacyPreviewB64: String? = null
+
+                        // Upload attached photo or video to Firebase Storage (never raw binaries in Firestore)
+                        if (mediaFile != null && (effectiveKind == "IMAGE" || effectiveKind == "VIDEO")) {
+                            if (effectiveKind == "IMAGE") {
+                                uploadStageLabel = "جارٍ تجهيز ورفع الصورة..."
+                                val compressed = ForumRepository.prepareCompressedImageForUpload(mediaFile) ?: mediaFile
+                                val upRes = cloudRepository.uploadMediaToStorage(
+                                    file = compressed,
+                                    isVideo = false,
+                                    onProgress = { uploadProgress = it }
+                                )
+                                if (compressed !== mediaFile) runCatching { compressed.delete() }
+                                val uploaded = upRes.getOrElse { err ->
+                                    isPublishing = false
+                                    uploadStageLabel = ""
+                                    canRetryUpload = true
+                                    feedbackError = err.localizedMessage ?: "فشل رفع الصورة — يمكنك إعادة المحاولة"
+                                    return@launch
+                                }
+                                uploadedMediaUrl = uploaded.downloadUrl
+                                uploadedStoragePath = uploaded.storagePath
+                            } else {
+                                // Video: generate thumbnail & upload it first, then upload video with progress
+                                uploadStageLabel = "جارٍ رفع الصورة المصغرة..."
+                                val thumbFile = ForumRepository.extractVideoThumbnailFile(context, mediaFile)
+                                if (thumbFile != null) {
+                                    cloudRepository.uploadMediaToStorage(
+                                        file = thumbFile,
+                                        isVideo = false,
+                                        isThumbnail = true,
+                                        onProgress = { uploadProgress = it * 0.1f }
+                                    ).onSuccess { uploadedThumbUrl = it.downloadUrl }
+                                    runCatching { thumbFile.delete() }
+                                }
+                                uploadStageLabel = "جارٍ رفع الفيديو..."
+                                val vidRes = cloudRepository.uploadMediaToStorage(
+                                    file = mediaFile,
+                                    isVideo = true,
+                                    onProgress = { uploadProgress = 0.1f + it * 0.9f }
+                                )
+                                val uploaded = vidRes.getOrElse { err ->
+                                    isPublishing = false
+                                    uploadStageLabel = ""
+                                    canRetryUpload = true
+                                    feedbackError = err.localizedMessage ?: "فشل رفع الفيديو — يمكنك إعادة المحاولة"
+                                    return@launch
+                                }
+                                uploadedMediaUrl = uploaded.downloadUrl
+                                uploadedStoragePath = uploaded.storagePath
+                            }
                         }
+
+                        uploadStageLabel = "جارٍ حفظ المنشور..."
+                        val directVideoUrlParam = if (urlKind == ForumUrlKind.DIRECT_VIDEO) cleanUrl else null
+                        val externalLinkUrlParam = if (urlKind == ForumUrlKind.EXTERNAL_LINK) cleanUrl else null
+
                         cloudRepository.publishPost(
                             text = cleanText,
                             mediaKind = effectiveKind,
-                            mediaPreviewBase64 = b64,
-                            mediaFileName = mediaFile?.name,
-                            videoUrl = cleanUrl.ifBlank { null }
+                            mediaPreviewBase64 = legacyPreviewB64,
+                            mediaFileName = null,
+                            videoUrl = directVideoUrlParam,
+                            mediaUrl = uploadedMediaUrl,
+                            mediaStoragePath = uploadedStoragePath,
+                            thumbnailUrl = uploadedThumbUrl,
+                            videoDurationMs = if (effectiveKind == "VIDEO") pickedVideoDurationMs else 0L,
+                            linkUrl = externalLinkUrlParam,
+                            linkTitle = if (externalLinkUrlParam != null) cleanLinkTitle.ifBlank { null } else null
                         ).onSuccess {
                             postText = ""
-                            videoUrlInput = ""
+                            urlInput = ""
+                            linkTitleInput = ""
                             pickedMediaFile = null
                             pickedMediaKind = "NONE"
-                            feedbackSuccess = "تم النشر في المنتدى — سيظهر الآن داخل التطبيق"
+                            pickedVideoDurationMs = 0L
+                            uploadProgress = 0f
+                            uploadStageLabel = ""
+                            feedbackSuccess = "تم النشر في المنتدى — سيظهر الآن لجميع المستخدمين"
                         }.onFailure {
-                            feedbackError = it.localizedMessage ?: "تعذّر النشر في المنتدى"
+                            canRetryUpload = mediaFile != null
+                            uploadStageLabel = ""
+                            feedbackError = it.localizedMessage ?: "تعذّر حفظ المنشور — أعد المحاولة"
                         }
                     } else {
                         val newPost = LocalForumPost(
@@ -218,16 +368,21 @@ fun AdminForumPanel(
                             text = cleanText,
                             mediaKind = effectiveKind,
                             mediaFileName = mediaFile?.name,
-                            videoUrl = cleanUrl.ifBlank { null },
+                            videoUrl = if (urlKind == ForumUrlKind.DIRECT_VIDEO) cleanUrl else null,
+                            videoDurationMs = if (effectiveKind == "VIDEO") pickedVideoDurationMs else 0L,
+                            linkUrl = if (urlKind == ForumUrlKind.EXTERNAL_LINK) cleanUrl else null,
+                            linkTitle = if (urlKind == ForumUrlKind.EXTERNAL_LINK) cleanLinkTitle.ifBlank { null } else null,
                             createdAtMillis = System.currentTimeMillis()
                         )
                         val updated = listOf(newPost) + localPosts
                         ForumRepository.saveLocalPosts(context, updated)
                         localPosts = updated
                         postText = ""
-                        videoUrlInput = ""
+                        urlInput = ""
+                        linkTitleInput = ""
                         pickedMediaFile = null
                         pickedMediaKind = "NONE"
+                        pickedVideoDurationMs = 0L
                         feedbackSuccess = "تم الحفظ — سيظهر المنشور في المنتدى على هذا الجهاز"
                     }
                     isPublishing = false
@@ -262,7 +417,7 @@ fun AdminForumPanel(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = "أنت في الوضع المحلي — المنشورات هنا تظهر على هذا الجهاز فقط. سجّل دخولك بالأعلى للنشر لجميع المستخدمين.",
+                            text = "أنت في الوضع المحلي — المنشورات هنا تظهر على هذا الجهاز فقط. سجّل دخولك بالأعلى لرفع الوسائط والنشر للجميع.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -312,6 +467,7 @@ fun AdminForumPanel(
                             .testTag("admin_forum_text_input")
                     )
 
+                    // Media picker actions: Gallery Photo, Camera Capture, Gallery Video
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -324,14 +480,30 @@ fun AdminForumPanel(
                             },
                             enabled = !isPublishing && !isPreparingMedia,
                             shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("admin_forum_pick_photo_button")
                         ) {
                             Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("صورة", maxLines = 1)
+                            Spacer(Modifier.width(4.dp))
+                            Text("صورة", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                        }
+
+                        OutlinedButton(
+                            onClick = launchCamera,
+                            enabled = !isPublishing && !isPreparingMedia,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_forum_camera_button")
+                        ) {
+                            Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("كاميرا", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                         }
 
                         OutlinedButton(
@@ -342,22 +514,34 @@ fun AdminForumPanel(
                             },
                             enabled = !isPublishing && !isPreparingMedia,
                             shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("admin_forum_pick_video_button")
                         ) {
                             Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("فيديو", maxLines = 1)
+                            Spacer(Modifier.width(4.dp))
+                            Text("فيديو", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                         }
                     }
 
+                    // Smart URL field distinguishing direct videos vs external links
                     OutlinedTextField(
-                        value = videoUrlInput,
-                        onValueChange = { if (it.length <= 500) videoUrlInput = it; feedbackError = null },
-                        label = { Text("رابط فيديو (اختياري https://)") },
-                        leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        value = urlInput,
+                        onValueChange = { if (it.length <= 500) urlInput = it; feedbackError = null },
+                        label = { Text("رابط خارجي أو فيديو مباشر (https://)") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (classifiedUrlKind == ForumUrlKind.DIRECT_VIDEO) {
+                                    Icons.Filled.Videocam
+                                } else {
+                                    Icons.Filled.Link
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -365,22 +549,104 @@ fun AdminForumPanel(
                             .testTag("admin_forum_video_url_input")
                     )
 
+                    AnimatedVisibility(visible = classifiedUrlKind != null) {
+                        val (chipText, chipColor) = when (classifiedUrlKind) {
+                            ForumUrlKind.DIRECT_VIDEO ->
+                                "رابط فيديو مباشر — سيعمل داخل مشغل الفيديو في المنشور" to SuccessJade
+                            ForumUrlKind.EXTERNAL_LINK ->
+                                "رابط خارجي (${ForumRepository.extractHostLabel(urlInput)}) — سيظهر بزر «فتح الرابط»" to VerifiedBlue
+                            else ->
+                                "رابط غير صالح — يجب أن يبدأ بـ https://" to MaterialTheme.colorScheme.error
+                        }
+                        Surface(
+                            color = chipColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = chipText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = chipColor,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = classifiedUrlKind == ForumUrlKind.EXTERNAL_LINK) {
+                        OutlinedTextField(
+                            value = linkTitleInput,
+                            onValueChange = { if (it.length <= 120) linkTitleInput = it },
+                            label = { Text("عنوان الرابط (اختياري)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_forum_link_title_input")
+                        )
+                    }
+
+                    // Rich preview card before publishing (with delete button)
                     AnimatedVisibility(visible = isPreparingMedia || pickedMediaFile != null) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (isPreparingMedia) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                    Text("جارٍ تجهيز الملف...", style = MaterialTheme.typography.bodySmall)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        Text("جارٍ تجهيز الملف...", style = MaterialTheme.typography.bodySmall)
+                                    }
                                 } else if (pickedMediaFile != null) {
                                     val file = pickedMediaFile!!
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        val durationLabel = ForumRepository.formatDurationMs(pickedVideoDurationMs)
+                                        Text(
+                                            text = if (pickedMediaKind == "VIDEO") {
+                                                if (durationLabel.isNotEmpty()) "معاينة الفيديو ($durationLabel)" else "معاينة الفيديو"
+                                            } else {
+                                                "معاينة الصورة قبل النشر"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                pickedMediaFile = null
+                                                pickedMediaKind = "NONE"
+                                                pickedVideoDurationMs = 0L
+                                                canRetryUpload = false
+                                            },
+                                            enabled = !isPublishing,
+                                            modifier = Modifier.testTag("admin_forum_remove_media_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "حذف المرفق",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = if (pickedMediaKind == "VIDEO") "حذف الفيديو" else "حذف الصورة",
+                                                color = MaterialTheme.colorScheme.error,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                    }
+
                                     if (pickedMediaKind == "IMAGE") {
                                         val bmp = remember(file.absolutePath) {
                                             runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
@@ -391,56 +657,91 @@ fun AdminForumPanel(
                                                 contentDescription = "معاينة الصورة",
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
-                                                    .size(52.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(16f / 9f)
+                                                    .clip(RoundedCornerShape(12.dp))
                                             )
                                         }
                                     } else {
                                         AdminVideoThumb(
                                             path = file.absolutePath,
+                                            durationMs = pickedVideoDurationMs,
                                             modifier = Modifier
-                                                .size(52.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable { previewVideoPath = file.absolutePath }
+                                                .fillMaxWidth()
+                                                .aspectRatio(16f / 9f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { previewVideoSource = file.absolutePath }
                                         )
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (pickedMediaKind == "VIDEO") "فيديو جاهز للنشر" else "صورة جاهزة للنشر",
-                                            style = MaterialTheme.typography.labelLarge
-                                        )
-                                        if (pickedMediaKind == "VIDEO" && isCloudMode) {
-                                            Text(
-                                                text = "للمشاهدة على جميع الأجهزة أضف رابط فيديو https:// بالأعلى أيضاً",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            pickedMediaFile = null
-                                            pickedMediaKind = "NONE"
-                                        }
-                                    ) {
-                                        Icon(Icons.Filled.Close, contentDescription = "إزالة المرفق")
                                     }
                                 }
                             }
                         }
                     }
 
-                    feedbackError?.let { err ->
-                        Text(
-                            text = err,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                    // Upload progress indicator for Firebase Storage
+                    AnimatedVisibility(visible = isPublishing) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = uploadStageLabel.ifBlank { "جارٍ النشر..." },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = WarmGoldGlow,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${(uploadProgress * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { uploadProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .testTag("admin_forum_upload_progress")
+                            )
+                        }
                     }
+
+                    feedbackError?.let { err ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = err,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                if (canRetryUpload && !isPublishing) {
+                                    OutlinedButton(
+                                        onClick = handlePublish,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("إعادة المحاولة")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     feedbackSuccess?.let { ok ->
                         Text(
                             text = ok,
-                            color = WarmGoldGlow,
+                            color = SuccessJade,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -452,7 +753,7 @@ fun AdminForumPanel(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .heightIn(min = 50.dp)
                             .testTag("admin_forum_publish_button")
                     ) {
                         if (isPublishing) {
@@ -501,14 +802,37 @@ fun AdminForumPanel(
                             SupportChatRepository.decodeBase64Bitmap(it)
                         }
                     }
+                    val resolvedUrlKind = remember(doc.linkUrl, doc.videoUrl, doc.mediaUrl) {
+                        val extLink = doc.linkUrl?.takeIf { ForumRepository.isValidHttpsUrl(it) }
+                        val legUrl = doc.videoUrl?.takeIf { ForumRepository.isValidHttpsUrl(it) }
+                        when {
+                            extLink != null -> extLink to ForumUrlKind.EXTERNAL_LINK
+                            legUrl != null -> legUrl to ForumRepository.classifyUrl(legUrl)
+                            else -> null
+                        }
+                    }
                     AdminForumPostRow(
                         text = doc.text,
                         mediaKind = doc.mediaKind,
-                        videoUrl = doc.videoUrl,
+                        remoteImageUrl = if (doc.mediaKind == "IMAGE") doc.mediaUrl else null,
+                        remoteVideoUrl = if (doc.mediaKind == "VIDEO") {
+                            doc.mediaUrl ?: doc.videoUrl?.takeIf { ForumRepository.classifyUrl(it) == ForumUrlKind.DIRECT_VIDEO }
+                        } else null,
+                        thumbnailUrl = doc.thumbnailUrl,
+                        videoDurationMs = doc.videoDurationMs,
+                        externalLinkUrl = resolvedUrlKind?.takeIf { it.second == ForumUrlKind.EXTERNAL_LINK }?.first,
+                        externalLinkTitle = doc.linkTitle,
                         timeText = doc.createdAt?.toDate()?.let { timeFmt.format(it) }.orEmpty(),
                         imageBitmap = bmp,
                         localVideoFile = ForumRepository.resolveForumMediaFile(context, doc.mediaFileName),
-                        onPlayVideo = { previewVideoPath = it },
+                        onPlayVideo = { previewVideoSource = it },
+                        onOpenExternalLink = { url ->
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }.onFailure {
+                                Toast.makeText(context, "تعذّر فتح الرابط", Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onDelete = { deleteTargetCloud = doc }
                     )
                 }
@@ -530,18 +854,31 @@ fun AdminForumPanel(
                     val bmp = remember(safeFile, local.mediaKind) {
                         if (local.mediaKind == "IMAGE" && safeFile != null) {
                             runCatching { BitmapFactory.decodeFile(safeFile.absolutePath) }.getOrNull()
-                        } else {
-                            null
-                        }
+                        } else null
                     }
+                    val extUrl = local.linkUrl?.takeIf { ForumRepository.isValidHttpsUrl(it) }
+                        ?: local.videoUrl?.takeIf { ForumRepository.classifyUrl(it) == ForumUrlKind.EXTERNAL_LINK }
+                    val directVidUrl = local.videoUrl?.takeIf { ForumRepository.classifyUrl(it) == ForumUrlKind.DIRECT_VIDEO }
                     AdminForumPostRow(
                         text = local.text,
                         mediaKind = local.mediaKind,
-                        videoUrl = local.videoUrl,
+                        remoteImageUrl = null,
+                        remoteVideoUrl = directVidUrl,
+                        thumbnailUrl = null,
+                        videoDurationMs = local.videoDurationMs,
+                        externalLinkUrl = extUrl,
+                        externalLinkTitle = local.linkTitle,
                         timeText = timeFmt.format(Date(local.createdAtMillis)),
                         imageBitmap = bmp,
                         localVideoFile = if (local.mediaKind == "VIDEO") safeFile else null,
-                        onPlayVideo = { previewVideoPath = it },
+                        onPlayVideo = { previewVideoSource = it },
+                        onOpenExternalLink = { url ->
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }.onFailure {
+                                Toast.makeText(context, "تعذّر فتح الرابط", Toast.LENGTH_SHORT).show()
+                            }
+                        },
                         onDelete = { deleteTargetLocal = local }
                     )
                 }
@@ -561,7 +898,7 @@ fun AdminForumPanel(
                 TextButton(onClick = {
                     deleteTargetCloud = null
                     scope.launch {
-                        cloudRepository?.deletePost(target.id)
+                        cloudRepository?.deletePost(target.id, target.mediaStoragePath)
                             ?.onFailure { feedbackError = it.localizedMessage ?: "تعذّر حذف المنشور" }
                     }
                 }) { Text("حذف", color = MaterialTheme.colorScheme.error) }
@@ -589,9 +926,9 @@ fun AdminForumPanel(
         )
     }
 
-    previewVideoPath?.let { vidPath ->
+    previewVideoSource?.let { source ->
         Dialog(
-            onDismissRequest = { previewVideoPath = null },
+            onDismissRequest = { previewVideoSource = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Box(
@@ -605,7 +942,11 @@ fun AdminForumPanel(
                             val controller = MediaController(ctx)
                             controller.setAnchorView(this)
                             setMediaController(controller)
-                            setVideoPath(vidPath)
+                            if (source.startsWith("https://")) {
+                                setVideoURI(Uri.parse(source))
+                            } else {
+                                setVideoPath(source)
+                            }
                             setOnPreparedListener { start() }
                         }
                     },
@@ -614,7 +955,7 @@ fun AdminForumPanel(
                         .align(Alignment.Center)
                 )
                 IconButton(
-                    onClick = { previewVideoPath = null },
+                    onClick = { previewVideoSource = null },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(18.dp)
@@ -630,13 +971,27 @@ fun AdminForumPanel(
 private fun AdminForumPostRow(
     text: String,
     mediaKind: String,
-    videoUrl: String?,
+    remoteImageUrl: String?,
+    remoteVideoUrl: String?,
+    thumbnailUrl: String?,
+    videoDurationMs: Long,
+    externalLinkUrl: String?,
+    externalLinkTitle: String?,
     timeText: String,
     imageBitmap: Bitmap?,
     localVideoFile: File?,
     onPlayVideo: (String) -> Unit,
+    onOpenExternalLink: (String) -> Unit,
     onDelete: () -> Unit
 ) {
+    val badgeText = when {
+        externalLinkUrl != null && remoteImageUrl == null && imageBitmap == null && remoteVideoUrl == null && localVideoFile == null -> "رابط"
+        mediaKind == "VIDEO" || remoteVideoUrl != null || localVideoFile != null -> "فيديو"
+        mediaKind == "IMAGE" || remoteImageUrl != null || imageBitmap != null -> "صورة"
+        mediaKind == "LINK" -> "رابط"
+        else -> null
+    }
+
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -658,13 +1013,13 @@ private fun AdminForumPostRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
-                if (mediaKind != "NONE") {
+                if (badgeText != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
                         shape = RoundedCornerShape(50.dp)
                     ) {
                         Text(
-                            text = if (mediaKind == "VIDEO") "فيديو" else "صورة",
+                            text = badgeText,
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
@@ -690,7 +1045,17 @@ private fun AdminForumPostRow(
                 )
             }
 
-            if (imageBitmap != null) {
+            if (!remoteImageUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = remoteImageUrl,
+                    contentDescription = "صورة المنشور",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            } else if (imageBitmap != null) {
                 Image(
                     bitmap = imageBitmap.asImageBitmap(),
                     contentDescription = "صورة المنشور",
@@ -702,25 +1067,73 @@ private fun AdminForumPostRow(
                 )
             }
 
-            if (localVideoFile != null && mediaKind == "VIDEO") {
+            val playableVideo = localVideoFile?.absolutePath ?: remoteVideoUrl
+            if (playableVideo != null) {
                 AdminVideoThumb(
-                    path = localVideoFile.absolutePath,
+                    path = localVideoFile?.absolutePath,
+                    remoteThumbnailUrl = thumbnailUrl,
+                    durationMs = videoDurationMs,
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { onPlayVideo(localVideoFile.absolutePath) }
+                        .clickable { onPlayVideo(playableVideo) }
                 )
             }
 
-            if (!videoUrl.isNullOrBlank()) {
-                Text(
-                    text = videoUrl,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = WarmGoldGlow,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (!externalLinkUrl.isNullOrBlank()) {
+                val host = ForumRepository.extractHostLabel(externalLinkUrl)
+                Surface(
+                    color = VerifiedBlue.copy(alpha = 0.1f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.7.dp, VerifiedBlue.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .clickable { onOpenExternalLink(externalLinkUrl) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Link,
+                            contentDescription = null,
+                            tint = VerifiedBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = externalLinkTitle?.takeIf { it.isNotBlank() } ?: host,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = host,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "فتح الرابط",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = VerifiedBlue,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            tint = VerifiedBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -728,10 +1141,16 @@ private fun AdminForumPostRow(
 
 @Composable
 private fun AdminVideoThumb(
-    path: String,
+    path: String?,
+    remoteThumbnailUrl: String? = null,
+    durationMs: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val thumb by produceState<Bitmap?>(initialValue = null, path) {
+        if (path.isNullOrBlank()) {
+            value = null
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             try {
@@ -744,35 +1163,63 @@ private fun AdminVideoThumb(
             }
         }
     }
+    val durationLabel = remember(durationMs) { ForumRepository.formatDurationMs(durationMs) }
 
     Box(
         modifier = modifier.background(Color(0xFF0E2A22)),
         contentAlignment = Alignment.Center
     ) {
-        if (thumb != null) {
-            Image(
-                bitmap = thumb!!.asImageBitmap(),
-                contentDescription = "فيديو",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.25f))
-            )
+        when {
+            !remoteThumbnailUrl.isNullOrBlank() -> {
+                AsyncImage(
+                    model = remoteThumbnailUrl,
+                    contentDescription = "صورة مصغرة للفيديو",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            thumb != null -> {
+                Image(
+                    bitmap = thumb!!.asImageBitmap(),
+                    contentDescription = "فيديو",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.25f))
+        )
         Surface(
             shape = CircleShape,
             color = Color.Black.copy(alpha = 0.58f),
-            modifier = Modifier.size(34.dp)
+            modifier = Modifier.size(40.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Filled.PlayArrow,
                     contentDescription = "تشغيل الفيديو",
                     tint = Color.White,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+        if (durationLabel.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = Color.Black.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = durationLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
         }

@@ -104,6 +104,10 @@ class SalatiCloudRepository(
             val docRef = db.collection("users").document(uid)
             docPath = docRef.path
 
+            val cloudMuezzinId = prefs.muezzinId
+                .takeIf { it.isNotBlank() && !com.example.domain.model.AudioCatalog.isCustomMuezzinId(it) }
+                ?.take(60)
+                ?: "alafasy"
             val safeName = displayName?.take(100)
             val existing = docRef.get().await()
             if (!existing.exists()) {
@@ -114,7 +118,7 @@ class SalatiCloudRepository(
                     "longitude" to prefs.longitude.coerceIn(-180.0, 180.0),
                     "calculationMethod" to prefs.calculationMethod.name,
                     "asrMadhab" to prefs.asrMadhab.name,
-                    "muezzinId" to prefs.muezzinId.ifBlank { "alafasy" }.take(60),
+                    "muezzinId" to cloudMuezzinId,
                     "adhkarReciterId" to prefs.adhkarReciterId.ifBlank { "alafasy" }.take(60),
                     "overlayEnabled" to prefs.overlayEnabled,
                     "themeMode" to prefs.themeMode.name,
@@ -132,7 +136,7 @@ class SalatiCloudRepository(
                     "longitude" to prefs.longitude.coerceIn(-180.0, 180.0),
                     "calculationMethod" to prefs.calculationMethod.name,
                     "asrMadhab" to prefs.asrMadhab.name,
-                    "muezzinId" to prefs.muezzinId.ifBlank { "alafasy" }.take(60),
+                    "muezzinId" to cloudMuezzinId,
                     "adhkarReciterId" to prefs.adhkarReciterId.ifBlank { "alafasy" }.take(60),
                     "overlayEnabled" to prefs.overlayEnabled,
                     "themeMode" to prefs.themeMode.name,

@@ -1,5 +1,6 @@
 package com.example.domain.prayer
 
+import com.example.data.PrayerOverridesDoc
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.AsrMadhab
 import com.example.domain.model.CalculationMethod
@@ -52,7 +53,8 @@ object PrayerTimeCalculator {
         method: CalculationMethod,
         madhab: AsrMadhab,
         timeZone: TimeZone = TimeZone.getTimeZone("Africa/Cairo"),
-        offsets: Map<PrayerType, Int> = emptyMap()
+        offsets: Map<PrayerType, Int> = emptyMap(),
+        ownerOverrides: PrayerOverridesDoc = PrayerOverridesDoc()
     ): DayPrayerTimes {
         val julianDate = toJulianDate(year, month, day) - longitude / (15.0 * 24.0)
 
@@ -119,21 +121,30 @@ object PrayerTimeCalculator {
             localMaghrib += 1.0 / 60.0
         }
 
-        // Apply user per-prayer fine-tuning offsets (minutes)
-        localFajr += (offsets[PrayerType.FAJR] ?: 0) / 60.0
-        localSunrise += (offsets[PrayerType.SUNRISE] ?: 0) / 60.0
-        localDhuhr += (offsets[PrayerType.DHUHR] ?: 0) / 60.0
-        localAsr += (offsets[PrayerType.ASR] ?: 0) / 60.0
-        localMaghrib += (offsets[PrayerType.MAGHRIB] ?: 0) / 60.0
-        localIsha += (offsets[PrayerType.ISHA] ?: 0) / 60.0
+        // Apply user per-prayer fine-tuning offsets + Owner global offsets (minutes)
+        localFajr += ((offsets[PrayerType.FAJR] ?: 0) + ownerOverrides.fajrOffsetMin) / 60.0
+        localSunrise += ((offsets[PrayerType.SUNRISE] ?: 0) + ownerOverrides.sunriseOffsetMin) / 60.0
+        localDhuhr += ((offsets[PrayerType.DHUHR] ?: 0) + ownerOverrides.dhuhrOffsetMin) / 60.0
+        localAsr += ((offsets[PrayerType.ASR] ?: 0) + ownerOverrides.asrOffsetMin) / 60.0
+        localMaghrib += ((offsets[PrayerType.MAGHRIB] ?: 0) + ownerOverrides.maghribOffsetMin) / 60.0
+        localIsha += ((offsets[PrayerType.ISHA] ?: 0) + ownerOverrides.ishaOffsetMin) / 60.0
+
+        fun resolveTime(type: PrayerType, calculatedHours: Double): Long {
+            val fixed = PrayerOverridesDoc.parseFixedTime(ownerOverrides.fixedTime(type))
+            return if (fixed != null) {
+                fixedTimeToMillis(year, month, day, fixed.first, fixed.second, timeZone)
+            } else {
+                hoursToMillis(year, month, day, calculatedHours, timeZone)
+            }
+        }
 
         val map = mapOf(
-            PrayerType.FAJR to hoursToMillis(year, month, day, localFajr, timeZone),
-            PrayerType.SUNRISE to hoursToMillis(year, month, day, localSunrise, timeZone),
-            PrayerType.DHUHR to hoursToMillis(year, month, day, localDhuhr, timeZone),
-            PrayerType.ASR to hoursToMillis(year, month, day, localAsr, timeZone),
-            PrayerType.MAGHRIB to hoursToMillis(year, month, day, localMaghrib, timeZone),
-            PrayerType.ISHA to hoursToMillis(year, month, day, localIsha, timeZone)
+            PrayerType.FAJR to resolveTime(PrayerType.FAJR, localFajr),
+            PrayerType.SUNRISE to resolveTime(PrayerType.SUNRISE, localSunrise),
+            PrayerType.DHUHR to resolveTime(PrayerType.DHUHR, localDhuhr),
+            PrayerType.ASR to resolveTime(PrayerType.ASR, localAsr),
+            PrayerType.MAGHRIB to resolveTime(PrayerType.MAGHRIB, localMaghrib),
+            PrayerType.ISHA to resolveTime(PrayerType.ISHA, localIsha)
         )
 
         val key = String.format(Locale.US, "%04d-%02d-%02d", year, month, day)
@@ -143,6 +154,7 @@ object PrayerTimeCalculator {
     fun getTodaySchedule(
         prefs: UserPreferences,
         nowMillis: Long = System.currentTimeMillis(),
+        ownerOverrides: PrayerOverridesDoc = PrayerOverridesDoc(),
         completedChecker: (PrayerType) -> Boolean = { false }
     ): Pair<List<PrayerTimeItem>, PrayerTimeItem> {
         val cityTz = resolveTimeZone(prefs)
@@ -165,7 +177,8 @@ object PrayerTimeCalculator {
             method = prefs.calculationMethod,
             madhab = prefs.asrMadhab,
             timeZone = cityTz,
-            offsets = offsets
+            offsets = offsets,
+            ownerOverrides = ownerOverrides
         )
 
         val orderedTypes = listOf(
@@ -208,7 +221,8 @@ object PrayerTimeCalculator {
                 method = prefs.calculationMethod,
                 madhab = prefs.asrMadhab,
                 timeZone = cityTz,
-                offsets = offsets
+                offsets = offsets,
+                ownerOverrides = ownerOverrides
             )
             val fajrTomorrow = tomorrow.times[PrayerType.FAJR] ?: (nowMillis + 3600_000L)
             PrayerTimeItem(
@@ -265,14 +279,19 @@ object PrayerTimeCalculator {
     fun formatGregorianArabic(
         nowMillis: Long = System.currentTimeMillis(),
         timeZone: TimeZone = TimeZone.getDefault(),
-        english: Boolean = false
+        english: Boolean = false,
+        dayOffset: Int = 0
     ): String {
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+            if (dayOffset != 0) add(Calendar.DAY_OF_YEAR, dayOffset)
+        }
         val pattern = if (english) "EEEE, d MMMM yyyy" else "EEEE، d MMMM yyyy"
         val locale = if (english) Locale.ENGLISH else Locale.forLanguageTag("ar")
         val sdf = SimpleDateFormat(pattern, locale).apply {
             this.timeZone = timeZone
         }
-        return sdf.format(Date(nowMillis))
+        return sdf.format(cal.time)
     }
 
     private fun toJulianDate(year: Int, month: Int, day: Int): Double {
@@ -346,6 +365,14 @@ object PrayerTimeCalculator {
             set(year, month - 1, day, 0, 0, 0)
             set(Calendar.MILLISECOND, 0)
             add(Calendar.MINUTE, totalMinutes)
+        }
+        return cal.timeInMillis
+    }
+
+    private fun fixedTimeToMillis(year: Int, month: Int, day: Int, hour24: Int, minute: Int, tz: TimeZone): Long {
+        val cal = Calendar.getInstance(tz).apply {
+            set(year, month - 1, day, hour24.coerceIn(0, 23), minute.coerceIn(0, 59), 0)
+            set(Calendar.MILLISECOND, 0)
         }
         return cal.timeInMillis
     }

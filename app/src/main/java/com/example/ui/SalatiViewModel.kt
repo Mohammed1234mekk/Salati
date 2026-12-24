@@ -16,6 +16,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AdhkarData
 import com.example.data.LocalPreferencesStore
+import com.example.data.PrayerOverridesDoc
+import com.example.data.PrayerOverridesRepository
+import com.example.data.PrayerOverridesStore
 import com.example.data.SalatiCloudRepository
 import com.example.domain.model.AdhkarCategory
 import com.example.domain.model.AppLanguage
@@ -87,6 +90,18 @@ class SalatiViewModel @JvmOverloads constructor(
         }
     }
 
+    private val overridesRepo: PrayerOverridesRepository? by lazy {
+        try {
+            PrayerOverridesRepository(appContext)
+        } catch (e: Exception) {
+            Log.w(TAG, "Prayer overrides repository unavailable", e)
+            null
+        }
+    }
+
+    private val _ownerOverrides = MutableStateFlow(PrayerOverridesStore.load(appContext))
+    val ownerOverrides: StateFlow<PrayerOverridesDoc> = _ownerOverrides.asStateFlow()
+
     private val _preferences = MutableStateFlow(UserPreferences())
     val preferences: StateFlow<UserPreferences> = _preferences.asStateFlow()
 
@@ -109,6 +124,9 @@ class SalatiViewModel @JvmOverloads constructor(
     private val _offlineBytesUsed = MutableStateFlow(0L)
     val offlineBytesUsed: StateFlow<Long> = _offlineBytesUsed.asStateFlow()
 
+    private val _customAdhanRefreshTick = MutableStateFlow(0)
+    val customAdhanRefreshTick: StateFlow<Int> = _customAdhanRefreshTick.asStateFlow()
+
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
@@ -126,8 +144,14 @@ class SalatiViewModel @JvmOverloads constructor(
     private val systemClockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val prefs = _preferences.value
+            val cityTz = PrayerTimeCalculator.resolveTimeZone(prefs)
+            val todayKey = PrayerTimeCalculator.todayDateKey(System.currentTimeMillis(), cityTz)
+            if (_todayLog.value.dateKey != todayKey) {
+                _todayLog.value = DailyPrayerLog(dateKey = todayKey)
+            }
+            lastObservedDateKey = todayKey
             refreshSchedule(prefs, _todayLog.value)
-            AlarmScheduler.scheduleAllUpcoming(appContext, prefs)
+            AlarmScheduler.scheduleAllUpcoming(appContext, prefs, _ownerOverrides.value)
         }
     }
 
@@ -148,7 +172,7 @@ class SalatiViewModel @JvmOverloads constructor(
             localStore.preferencesFlow.collect { prefs ->
                 _preferences.value = prefs
                 refreshSchedule(prefs, _todayLog.value)
-                AlarmScheduler.scheduleAllUpcoming(appContext, prefs)
+                AlarmScheduler.scheduleAllUpcoming(appContext, prefs, _ownerOverrides.value)
             }
         }
         viewModelScope.launch {
@@ -156,6 +180,23 @@ class SalatiViewModel @JvmOverloads constructor(
                 _todayLog.value = log
                 refreshSchedule(_preferences.value, log)
             }
+        }
+        viewModelScope.launch {
+            overridesRepo?.observeOverrides()
+                ?.catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Prayer overrides observe error", fsError ?: error)
+                }
+                ?.collect { overrides ->
+                    PrayerOverridesStore.save(appContext, overrides)
+                    _ownerOverrides.value = overrides
+                    val prefs = _preferences.value
+                    refreshSchedule(prefs, _todayLog.value)
+                    AlarmScheduler.scheduleAllUpcoming(appContext, prefs, overrides)
+                }
         }
         viewModelScope.launch {
             _sebhaState.value = localStore.sebhaStateFlow.first()
@@ -171,7 +212,11 @@ class SalatiViewModel @JvmOverloads constructor(
                 val cityTz = PrayerTimeCalculator.resolveTimeZone(prefs)
                 val todayKey = PrayerTimeCalculator.todayDateKey(System.currentTimeMillis(), cityTz)
                 if (lastObservedDateKey.isNotEmpty() && lastObservedDateKey != todayKey) {
-                    AlarmScheduler.scheduleAllUpcoming(appContext, prefs)
+                    if (_todayLog.value.dateKey != todayKey) {
+                        _todayLog.value = DailyPrayerLog(dateKey = todayKey)
+                    }
+                    AlarmScheduler.scheduleAllUpcoming(appContext, prefs, _ownerOverrides.value)
+                    refreshRemoteOverridesSilently()
                     _dhikrCounts.value = emptyMap()
                     val rolled = _sebhaState.value.copy(totalTodayCount = 0, roundsCompleted = 0)
                     _sebhaState.value = rolled
@@ -184,13 +229,36 @@ class SalatiViewModel @JvmOverloads constructor(
         }
     }
 
+    private fun refreshRemoteOverridesSilently() {
+        val repo = overridesRepo ?: return
+        viewModelScope.launch {
+            repo.fetchOverridesFromServer().onSuccess { fresh ->
+                PrayerOverridesStore.save(appContext, fresh)
+                _ownerOverrides.value = fresh
+                val prefs = _preferences.value
+                refreshSchedule(prefs, _todayLog.value)
+                AlarmScheduler.scheduleAllUpcoming(appContext, prefs, fresh)
+            }
+        }
+    }
+
     /**
-     * Automatically refreshes location & prayer times on app resume if enabled and permitted.
+     * Automatically refreshes location, daily prayer times, and alarms on app resume.
      */
     fun onAppResumed() {
         val prefs = _preferences.value
+        val cityTz = PrayerTimeCalculator.resolveTimeZone(prefs)
+        val todayKey = PrayerTimeCalculator.todayDateKey(System.currentTimeMillis(), cityTz)
+        val dayChanged = lastObservedDateKey.isNotEmpty() && lastObservedDateKey != todayKey
+        if (_todayLog.value.dateKey != todayKey) {
+            _todayLog.value = DailyPrayerLog(dateKey = todayKey)
+        }
+        lastObservedDateKey = todayKey
         refreshSchedule(prefs, _todayLog.value)
-        AlarmScheduler.scheduleAllUpcoming(appContext, prefs)
+        AlarmScheduler.scheduleAllUpcoming(appContext, prefs, _ownerOverrides.value)
+        if (dayChanged) {
+            refreshRemoteOverridesSilently()
+        }
 
         if (!prefs.autoLocationEnabled) return
         val now = System.currentTimeMillis()
@@ -218,7 +286,8 @@ class SalatiViewModel @JvmOverloads constructor(
         if (Firebase.auth.currentUser?.uid != userId) return
 
         syncedUid = userId
-        val dateKey = PrayerTimeCalculator.todayDateKey()
+        val cityTz = PrayerTimeCalculator.resolveTimeZone(_preferences.value)
+        val dateKey = PrayerTimeCalculator.todayDateKey(System.currentTimeMillis(), cityTz)
 
         val settingsJob = viewModelScope.launch {
             repo.observeUserSettings(userId)
@@ -241,13 +310,23 @@ class SalatiViewModel @JvmOverloads constructor(
                         val theme = enumValues<ThemeMode>()
                             .firstOrNull { it.name == synced.themeMode }
                             ?: ThemeMode.SYSTEM
+                        val currentLocalMuezzin = _preferences.value.muezzinId
+                        val keepLocalCustom = AudioCatalog.isCustomMuezzinId(currentLocalMuezzin) &&
+                            OfflineAudioManager.hasCustomAdhan(appContext, currentLocalMuezzin)
+                        val resolvedMuezzinId = if (keepLocalCustom) {
+                            currentLocalMuezzin
+                        } else if (AudioCatalog.isCustomMuezzinId(synced.muezzinId)) {
+                            "alafasy"
+                        } else {
+                            synced.muezzinId
+                        }
                         localStore.applySyncedPreferences(
                             cityName = synced.cityName,
                             lat = synced.latitude,
                             lng = synced.longitude,
                             method = method,
                             madhab = madhab,
-                            muezzinId = synced.muezzinId,
+                            muezzinId = resolvedMuezzinId,
                             reciterId = synced.adhkarReciterId,
                             overlayEnabled = synced.overlayEnabled,
                             themeMode = theme
@@ -308,9 +387,11 @@ class SalatiViewModel @JvmOverloads constructor(
     private fun refreshSchedule(prefs: UserPreferences, log: DailyPrayerLog) {
         val now = System.currentTimeMillis()
         val cityTz = PrayerTimeCalculator.resolveTimeZone(prefs)
+        val overrides = _ownerOverrides.value
         val (items, next) = PrayerTimeCalculator.getTodaySchedule(
             prefs = prefs,
             nowMillis = now,
+            ownerOverrides = overrides,
             completedChecker = { log.isPrayerDone(it) }
         )
         val remainingMillis = (next.timeMillis - now).coerceAtLeast(0L)
@@ -331,8 +412,18 @@ class SalatiViewModel @JvmOverloads constructor(
             nextPrayer = next,
             countdownFormatted = formatted,
             progressToNext = progress,
-            hijriDate = HijriDateHelper.formatTodayArabic(now, prefs.appLanguage),
-            gregorianDate = PrayerTimeCalculator.formatGregorianArabic(now, cityTz, english = isEn),
+            hijriDate = HijriDateHelper.formatTodayArabic(
+                nowMillis = now,
+                lang = prefs.appLanguage,
+                dayOffset = overrides.hijriDayOffset,
+                timeZone = cityTz
+            ),
+            gregorianDate = PrayerTimeCalculator.formatGregorianArabic(
+                nowMillis = now,
+                timeZone = cityTz,
+                english = isEn,
+                dayOffset = overrides.gregorianDayOffset
+            ),
             cityLocalClock = PrayerTimeCalculator.formatTimeArabic(now, cityTz, english = isEn)
         )
     }
@@ -446,7 +537,15 @@ class SalatiViewModel @JvmOverloads constructor(
     fun setMuezzin(id: String) {
         viewModelScope.launch {
             localStore.updateMuezzin(id)
-            pushPrefsToCloudIfSignedIn()
+            if (!AudioCatalog.isCustomMuezzinId(id)) {
+                pushPrefsToCloudIfSignedIn()
+            }
+        }
+    }
+
+    fun setPrayerMuezzin(type: PrayerType, id: String) {
+        viewModelScope.launch {
+            localStore.updatePrayerMuezzin(type, id)
         }
     }
 
@@ -680,20 +779,95 @@ class SalatiViewModel @JvmOverloads constructor(
         val voice = AudioCatalog.findMuezzin(muezzinId)
         val localFile = OfflineAudioManager.getDownloadedAdhanFile(appContext, voice.id)
         val rawResId = OfflineAudioManager.bundledAdhanResId(voice.id)
-        val offlineTag = if (localFile != null) {
-            trStatus(" · مُنزّل", " · Downloaded")
-        } else {
-            trStatus(" · جاهز", " · Ready")
+        val isCustom = AudioCatalog.isCustomMuezzinId(voice.id)
+        val customName = if (isCustom) OfflineAudioManager.getCustomAdhanName(appContext, voice.id) else null
+        val displayTitle = when {
+            isCustom && !customName.isNullOrBlank() -> customName
+            else -> voice.displayName(lang)
+        }
+        val offlineTag = when {
+            isCustom -> trStatus(" · محلي فقط", " · Local only")
+            localFile != null -> trStatus(" · مُنزّل", " · Downloaded")
+            else -> trStatus(" · جاهز", " · Ready")
         }
         audioPlayer.toggleOrPlay(
             key = "preview_${voice.id}",
             url = voice.streamUrl,
             title = trStatus("معاينة الأذان", "Adhan preview"),
-            subtitle = "${voice.displayName(lang)}$offlineTag",
+            subtitle = "$displayTitle$offlineTag",
             localFile = localFile,
             rawResId = rawResId,
             lang = lang
         )
+    }
+
+    fun importCustomAdhanFromUri(uri: android.net.Uri, targetPrayer: PrayerType?) {
+        val customId = AudioCatalog.customMuezzinIdFor(targetPrayer)
+        viewModelScope.launch {
+            val result = OfflineAudioManager.importCustomAdhan(appContext, uri, customId)
+            result.onSuccess { fileName ->
+                if (targetPrayer != null) {
+                    localStore.updatePrayerMuezzin(targetPrayer, customId)
+                } else {
+                    localStore.updateMuezzin(customId)
+                }
+                _customAdhanRefreshTick.update { it + 1 }
+                val scopeLabel = when (targetPrayer) {
+                    PrayerType.FAJR -> trStatus("لأذان الفجر", "for Fajr Adhan")
+                    null -> trStatus("لباقي الصلوات", "for other prayers")
+                    else -> trStatus(
+                        "لصلاة ${targetPrayer.displayName(AppLanguage.ARABIC)}",
+                        "for ${targetPrayer.displayName(AppLanguage.ENGLISH)}"
+                    )
+                }
+                _statusMessage.value = trStatus(
+                    "تم حفظ ($fileName) على هاتفك فقط $scopeLabel — لا يُرفع للسحابة",
+                    "Saved ($fileName) on this phone only $scopeLabel — never uploaded to cloud"
+                )
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: trStatus(
+                    "تعذر استيراد الملف الصوتي من الهاتف",
+                    "Failed to import audio file from phone"
+                )
+            }
+        }
+    }
+
+    fun deleteCustomAdhan(targetPrayer: PrayerType?) {
+        val customId = AudioCatalog.customMuezzinIdFor(targetPrayer)
+        viewModelScope.launch {
+            if (audioState.value.activeKey == "preview_$customId") {
+                audioPlayer.stop()
+            }
+            OfflineAudioManager.deleteCustomAdhan(appContext, customId)
+            val current = _preferences.value
+            if (customId == AudioCatalog.CUSTOM_FAJR_ADHAN_ID) {
+                if (current.fajrMuezzinId == customId) {
+                    localStore.updatePrayerMuezzin(PrayerType.FAJR, "alafasy_day")
+                }
+            } else {
+                if (current.muezzinId == customId) {
+                    localStore.updateMuezzin("alafasy")
+                }
+                listOf(PrayerType.DHUHR, PrayerType.ASR, PrayerType.MAGHRIB, PrayerType.ISHA).forEach { type ->
+                    val overrideId = when (type) {
+                        PrayerType.DHUHR -> current.dhuhrMuezzinId
+                        PrayerType.ASR -> current.asrMuezzinId
+                        PrayerType.MAGHRIB -> current.maghribMuezzinId
+                        PrayerType.ISHA -> current.ishaMuezzinId
+                        else -> ""
+                    }
+                    if (overrideId == customId) {
+                        localStore.updatePrayerMuezzin(type, "")
+                    }
+                }
+            }
+            _customAdhanRefreshTick.update { it + 1 }
+            _statusMessage.value = trStatus(
+                "تم حذف صوت الأذان المحلي من هاتفك",
+                "Local custom Adhan audio deleted"
+            )
+        }
     }
 
     fun downloadAdhkarAudio(reciterId: String, isMorning: Boolean) {

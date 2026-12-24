@@ -1,0 +1,53 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isPrimaryOwner() {
+      return isSignedIn() && (
+        request.auth.token.owner == true ||
+        (
+          request.auth.token.email_verified == true &&
+          request.auth.token.email == 'mohammedemad14112012@gmail.com'
+        )
+      );
+    }
+
+    function isAdmin() {
+      return isPrimaryOwner() || (
+        isSignedIn() && (
+          request.auth.token.admin == true ||
+          request.auth.token.role == 'admin'
+        )
+      );
+    }
+
+    function isValidForumUpload() {
+      return request.resource != null && (
+        (
+          request.resource.contentType.matches('image/.*') &&
+          request.resource.size <= 10 * 1024 * 1024
+        ) || (
+          request.resource.contentType.matches('video/.*') &&
+          request.resource.size <= 100 * 1024 * 1024
+        )
+      );
+    }
+
+    // Forum images, videos, and video thumbnails:
+    // Readable by all users; writable/deletable strictly by verified Owner/Admins only.
+    match /forum/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidForumUpload();
+      allow delete: if isAdmin();
+    }
+
+    // Default deny for everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

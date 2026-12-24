@@ -326,15 +326,27 @@ fun OwnerAdminEmailsPanel(
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            IconButton(
-                                onClick = { deletingDoc = doc },
+                            OutlinedButton(
+                                onClick = { onDeleteEmail(doc.email) },
                                 enabled = !isActionBusy,
-                                modifier = Modifier.testTag("approved_email_delete_${doc.email}")
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("approved_email_delete_${doc.email}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Delete,
-                                    contentDescription = "حذف البريد المعتمد",
-                                    tint = MaterialTheme.colorScheme.error
+                                    contentDescription = "إلغاء الأدمن",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "إلغاء الأدمن",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }

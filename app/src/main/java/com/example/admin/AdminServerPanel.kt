@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Pin
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Warning
@@ -77,6 +78,8 @@ fun AdminServerPanel(
     forumPostsCount: Int,
     onRequestOwnerSignIn: () -> Unit = {},
     onChangePin: (() -> Unit)? = null,
+    isPrimaryOwner: Boolean = false,
+    onOpenPrayerAndDateControl: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -128,6 +131,7 @@ fun AdminServerPanel(
                     supportEnabled = nextCfg.supportEnabled,
                     broadcastMessage = nextCfg.broadcastMessage
                 ).onSuccess {
+                    currentConfig = nextCfg
                     feedbackSuccess = okMsg
                 }.onFailure {
                     feedbackError = it.localizedMessage ?: "تعذّر حفظ إعدادات السيرفر"
@@ -225,6 +229,28 @@ fun AdminServerPanel(
                             Text("تفعيل السيرفر السحابي (Google)")
                         }
                     } else {
+                        if (currentConfig.isMaintenanceMode) {
+                            Button(
+                                onClick = {
+                                    saveConfig(
+                                        currentConfig.copy(isMaintenanceMode = false),
+                                        "تم إيقاف وضع الصيانة وفتح التطبيق للجميع"
+                                    )
+                                },
+                                enabled = !isSaving,
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    containerColor = SuccessJade,
+                                    contentColor = androidx.compose.ui.graphics.Color.White
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("server_disable_maintenance_quick_button")
+                            ) {
+                                Text("إيقاف وضع الصيانة وفتح التطبيق الآن", fontWeight = FontWeight.Bold)
+                            }
+                        }
                         OutlinedButton(
                             onClick = {
                                 if (!isPinging) {
@@ -399,6 +425,25 @@ fun AdminServerPanel(
                                 Text("حفظ رسالة الصيانة", fontWeight = FontWeight.Bold)
                             }
                         }
+
+                        if (feedbackError != null) {
+                            Text(
+                                text = feedbackError!!,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                        if (feedbackSuccess != null) {
+                            Text(
+                                text = feedbackSuccess!!,
+                                color = SuccessJade,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -502,6 +547,61 @@ fun AdminServerPanel(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
+            }
+        }
+
+        // Owner-only shortcut to Prayer Times & Hijri/Gregorian Date Overrides
+        if (isPrimaryOwner && onOpenPrayerAndDateControl != null) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.9.dp, WarmGoldGlow.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
+                        .testTag("server_owner_prayer_date_shortcut_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Schedule,
+                                contentDescription = null,
+                                tint = WarmGoldGlow,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "مواقيت الصلاة والتاريخ الهجري والميلادي",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "خاص بالمالك: تعديل الدقائق أو تثبيت وقت الصلاة أو تغيير اليوم الهجري والميلادي للجميع",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenPrayerAndDateControl,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("server_open_prayer_date_control_button")
+                        ) {
+                            Text("فتح تعديل المواقيت والتاريخ", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         }
 

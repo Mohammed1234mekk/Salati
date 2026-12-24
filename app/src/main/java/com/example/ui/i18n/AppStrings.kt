@@ -82,6 +82,8 @@ fun AdhanVoice.displayName(lang: AppLanguage): String = if (lang == AppLanguage.
         "makkah" -> "Masjid al-Haram (Makkah)"
         "madinah" -> "Al-Masjid an-Nabawi (Madinah)"
         "abdulbasit" -> "Abdul Basit Abdus Samad"
+        "custom_local_fajr" -> "Fajr Adhan (From Phone)"
+        "custom_local" -> "Custom Adhan (From Phone)"
         else -> name
     }
 } else {
@@ -95,6 +97,7 @@ fun AdhanVoice.displaySubtitle(lang: AppLanguage): String = if (lang == AppLangu
         "makkah" -> "Makkah"
         "madinah" -> "Madinah"
         "abdulbasit" -> "Classic Egyptian recitation"
+        "custom_local_fajr", "custom_local" -> "Saved locally on this device only"
         else -> subtitle
     }
 } else {

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.PersonOff
+import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Verified
@@ -93,6 +94,7 @@ private data class AdminMonitorItem(
     val photoUrl: String?,
     val suspended: Boolean,
     val requestUserId: String?,
+    val effectiveUid: String?,
     val presence: PresenceDoc?,
     val isOnline: Boolean
 )
@@ -123,12 +125,15 @@ fun OwnerMonitoringPanel(
     ownerDisplayName: String,
     ownerPhone: String,
     ownerPhotoUrl: String?,
+    ownerUid: String = "",
     isActionBusy: Boolean,
     actionError: String?,
     initialSubTab: Int = 0,
     onApproveRequest: (AdminRequestDoc) -> Unit,
     onRejectRequest: (AdminRequestDoc) -> Unit,
     onToggleAdminSuspended: (email: String, suspended: Boolean, requestUserId: String?) -> Unit,
+    onRevokeAdmin: (email: String, reassignToUid: String?, reassignToName: String?) -> Unit = { _, _, _ -> },
+    loadOpenThreadsCount: suspend (String?) -> Int = { 0 },
     passwordResetRequests: List<PasswordResetRequestDoc> = emptyList(),
     securityAuditLogs: List<SecurityAuditLogDoc> = emptyList(),
     isResetBusy: Boolean = false,
@@ -203,12 +208,16 @@ fun OwnerMonitoringPanel(
             photoUrl = ownerPhotoUrl?.takeIf { it.isNotBlank() } ?: ownerPresence?.photoUrl,
             suspended = false,
             requestUserId = null,
+            effectiveUid = ownerUid.takeIf { it.isNotBlank() },
             presence = ownerPresence,
             isOnline = PresenceMonitoringRepository.isEffectivelyOnline(ownerPresence, nowMillis)
         )
         val coItems = cloudAdmins.map { doc ->
             val p = adminPresenceByEmail[doc.email.trim().lowercase()]
             val req = reqByEmail[doc.email.trim().lowercase()]
+            val resolvedUid = doc.activatedUid.takeIf { it.isNotBlank() }
+                ?: req?.userId?.takeIf { it.isNotBlank() }
+                ?: p?.userId?.takeIf { it.isNotBlank() }
             AdminMonitorItem(
                 key = doc.email,
                 isPrimaryOwner = false,
@@ -218,6 +227,7 @@ fun OwnerMonitoringPanel(
                 photoUrl = doc.photoUrl?.takeIf { it.isNotBlank() } ?: p?.photoUrl,
                 suspended = doc.suspended,
                 requestUserId = req?.userId,
+                effectiveUid = resolvedUid,
                 presence = p,
                 isOnline = !doc.suspended && PresenceMonitoringRepository.isEffectivelyOnline(p, nowMillis)
             )
@@ -282,9 +292,23 @@ fun OwnerMonitoringPanel(
     val newWeekCount = userItems.count { (it.firstSignInMs ?: 0L) >= startOfWeek }
 
     var selectedAdminDetail by remember { mutableStateOf<AdminMonitorItem?>(null) }
+    var revokeCandidate by remember { mutableStateOf<AdminRevokeCandidate?>(null) }
     var selectedUserDetail by remember { mutableStateOf<UserMonitorItem?>(null) }
     var requestFilter by remember { mutableStateOf("ALL") }
     var userSearchQuery by remember { mutableStateOf("") }
+
+    val reassignTargets = remember(adminItems) {
+        adminItems
+            .filter { !it.suspended && !it.effectiveUid.isNullOrBlank() }
+            .map {
+                AdminReassignTarget(
+                    uid = it.effectiveUid.orEmpty(),
+                    displayName = it.displayName,
+                    email = it.email,
+                    isPrimaryOwner = it.isPrimaryOwner
+                )
+            }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         // Dedicated Owner-only sub-navigation
@@ -340,6 +364,18 @@ fun OwnerMonitoringPanel(
                     )
                 },
                 modifier = Modifier.testTag("monitor_subtab_admin_emails")
+            )
+            Tab(
+                selected = subTab == 5,
+                onClick = { subTab = 5 },
+                text = {
+                    Text(
+                        text = "المواقيت والتاريخ",
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                },
+                modifier = Modifier.testTag("monitor_subtab_prayer_dates")
             )
         }
 
@@ -453,14 +489,24 @@ fun OwnerMonitoringPanel(
 
                 item {
                     Spacer(Modifier.height(4.dp))
-                    SectionHeading("حالة الأدمن (المتصلون أولاً)", Icons.Filled.Verified)
+                    SectionHeading("إدارة الأدمن (المتصلون أولاً)", Icons.Filled.Verified)
                 }
 
                 items(adminItems, key = { it.key }) { item ->
                     AdminPresenceCard(
                         item = item,
                         nowMillis = nowMillis,
-                        onClick = { selectedAdminDetail = item }
+                        isActionBusy = isActionBusy,
+                        onClick = { selectedAdminDetail = item },
+                        onRevokeClick = if (!item.isPrimaryOwner) {
+                            {
+                                revokeCandidate = AdminRevokeCandidate(
+                                    email = item.email,
+                                    displayName = item.displayName,
+                                    uid = item.effectiveUid
+                                )
+                            }
+                        } else null
                     )
                 }
 
@@ -645,10 +691,23 @@ fun OwnerMonitoringPanel(
                 isActionBusy = isActionBusy,
                 onAddEmail = onAddApprovedEmail,
                 onEditEmail = onEditApprovedEmail,
-                onDeleteEmail = onDeleteApprovedEmail,
+                onDeleteEmail = { email ->
+                    val match = cloudAdmins.firstOrNull { it.email.equals(email, ignoreCase = true) }
+                    val resolvedUid = match?.activatedUid?.takeIf { it.isNotBlank() }
+                        ?: reqByEmail[email.trim().lowercase()]?.userId
+                    revokeCandidate = AdminRevokeCandidate(
+                        email = email,
+                        displayName = match?.displayName?.ifBlank { email.substringBefore("@") }
+                            ?: email.substringBefore("@"),
+                        uid = resolvedUid
+                    )
+                },
                 onToggleSuspended = { email, suspended ->
                     onToggleAdminSuspended(email, suspended, reqByEmail[email.trim().lowercase()]?.userId)
                 },
+                modifier = Modifier.weight(1f)
+            )
+            5 -> OwnerPrayerAndDatePanel(
                 modifier = Modifier.weight(1f)
             )
         }
@@ -714,27 +773,59 @@ fun OwnerMonitoringPanel(
             },
             confirmButton = {
                 if (!fresh.isPrimaryOwner) {
-                    Button(
-                        onClick = {
-                            onToggleAdminSuspended(fresh.email, !fresh.suspended, fresh.requestUserId)
-                            selectedAdminDetail = null
-                        },
-                        enabled = !isActionBusy,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (fresh.suspended) SuccessJade else MaterialTheme.colorScheme.error
-                        ),
-                        modifier = Modifier.testTag("admin_detail_toggle_suspend_button")
-                    ) {
-                        Icon(
-                            imageVector = if (fresh.suspended) Icons.Filled.CheckCircle else Icons.Filled.Block,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (fresh.suspended) "إعادة تفعيل الحساب" else "إيقاف الحساب")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                onToggleAdminSuspended(fresh.email, !fresh.suspended, fresh.requestUserId)
+                                selectedAdminDetail = null
+                            },
+                            enabled = !isActionBusy,
+                            modifier = Modifier.testTag("admin_detail_toggle_suspend_button")
+                        ) {
+                            Icon(
+                                imageVector = if (fresh.suspended) Icons.Filled.CheckCircle else Icons.Filled.Block,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (fresh.suspended) "إعادة تفعيل" else "إيقاف مؤقت")
+                        }
+                        Button(
+                            onClick = {
+                                selectedAdminDetail = null
+                                revokeCandidate = AdminRevokeCandidate(
+                                    email = fresh.email,
+                                    displayName = fresh.displayName,
+                                    uid = fresh.effectiveUid
+                                )
+                            },
+                            enabled = !isActionBusy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier.testTag("admin_detail_revoke_button")
+                        ) {
+                            Icon(Icons.Filled.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("إلغاء الأدمن")
+                        }
                     }
                 }
             }
+        )
+    }
+
+    revokeCandidate?.let { target ->
+        RevokeAdminConfirmationDialog(
+            candidate = target,
+            reassignTargets = reassignTargets,
+            isBusy = isActionBusy,
+            loadOpenThreadsCount = loadOpenThreadsCount,
+            onConfirm = { email, reassignToUid, reassignToName ->
+                onRevokeAdmin(email, reassignToUid, reassignToName)
+                revokeCandidate = null
+            },
+            onDismiss = { revokeCandidate = null }
         )
     }
 
@@ -873,7 +964,9 @@ private fun AvatarWithPresence(
 private fun AdminPresenceCard(
     item: AdminMonitorItem,
     nowMillis: Long,
-    onClick: () -> Unit
+    isActionBusy: Boolean = false,
+    onClick: () -> Unit,
+    onRevokeClick: (() -> Unit)? = null
 ) {
     val onlineSinceMs = item.presence?.onlineSince?.toDate()?.time
     val offlineSinceMs = item.presence?.offlineSince?.toDate()?.time
@@ -970,6 +1063,31 @@ private fun AdminPresenceCard(
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 )
+            }
+            if (onRevokeClick != null) {
+                OutlinedButton(
+                    onClick = onRevokeClick,
+                    enabled = !isActionBusy,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("admin_card_revoke_${item.email}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PersonRemove,
+                        contentDescription = "إلغاء الأدمن",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "إلغاء الأدمن",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }

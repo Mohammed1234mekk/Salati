@@ -37,6 +37,9 @@ data class AudioDownloadState(
 object OfflineAudioManager {
     private const val TAG = "OfflineAudio"
     private const val DIR_NAME = "offline_audio"
+    private const val CUSTOM_PREFS_NAME = "custom_adhan_prefs"
+    private const val MAX_CUSTOM_ADHAN_BYTES = 25L * 1024L * 1024L
+    private const val MIN_AUDIO_BYTES = 16_384L
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
 
@@ -61,26 +64,173 @@ object OfflineAudioManager {
     fun fileForKey(context: Context, key: String): File =
         File(audioDir(context), "$key.mp3")
 
+    private fun customPrefs(context: Context) =
+        context.applicationContext.getSharedPreferences(CUSTOM_PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun customFileNameFor(muezzinId: String): String =
+        if (muezzinId == AudioCatalog.CUSTOM_FAJR_ADHAN_ID) "custom_adhan_fajr.audio" else "custom_adhan.audio"
+
+    private fun customNamePrefKey(muezzinId: String): String =
+        if (muezzinId == AudioCatalog.CUSTOM_FAJR_ADHAN_ID) "name_fajr" else "name_default"
+
+    fun customAdhanFile(context: Context, muezzinId: String): File =
+        File(audioDir(context), customFileNameFor(muezzinId))
+
+    fun getCustomAdhanFile(context: Context, muezzinId: String): File? {
+        if (!AudioCatalog.isCustomMuezzinId(muezzinId)) return null
+        val file = customAdhanFile(context, muezzinId)
+        return file.takeIf { it.exists() && it.length() > MIN_AUDIO_BYTES }
+    }
+
+    fun hasCustomAdhan(context: Context, muezzinId: String): Boolean =
+        getCustomAdhanFile(context, muezzinId) != null
+
+    fun getCustomAdhanName(context: Context, muezzinId: String): String? {
+        if (!AudioCatalog.isCustomMuezzinId(muezzinId)) return null
+        if (!hasCustomAdhan(context, muezzinId)) return null
+        return customPrefs(context).getString(customNamePrefKey(muezzinId), null)?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun importCustomAdhan(
+        context: Context,
+        sourceUri: android.net.Uri,
+        muezzinId: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val targetId = if (muezzinId == AudioCatalog.CUSTOM_FAJR_ADHAN_ID) {
+            AudioCatalog.CUSTOM_FAJR_ADHAN_ID
+        } else {
+            AudioCatalog.CUSTOM_ADHAN_ID
+        }
+        val target = customAdhanFile(appCtx, targetId)
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        try {
+            val resolver = appCtx.contentResolver
+            var displayName = "ملف صوتي"
+            runCatching {
+                resolver.query(
+                    sourceUri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0) {
+                            cursor.getString(nameIdx)?.trim()?.takeIf { it.isNotBlank() }?.let {
+                                displayName = it.take(80)
+                            }
+                        }
+                        val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            val declaredSize = cursor.getLong(sizeIdx)
+                            if (declaredSize > MAX_CUSTOM_ADHAN_BYTES) {
+                                return@withContext Result.failure(
+                                    IllegalArgumentException("حجم الملف أكبر من 25 ميجابايت، اختر ملفاً أصغر")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            var copied = 0L
+            resolver.openInputStream(sourceUri)?.use { input ->
+                FileOutputStream(temp).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        copied += read
+                        if (copied > MAX_CUSTOM_ADHAN_BYTES) {
+                            throw IllegalArgumentException("حجم الملف أكبر من 25 ميجابايت، اختر ملفاً أصغر")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
+            } ?: return@withContext Result.failure(IllegalStateException("تعذر قراءة الملف المختار من الهاتف"))
+
+            if (copied <= MIN_AUDIO_BYTES) {
+                runCatching { temp.delete() }
+                return@withContext Result.failure(IllegalArgumentException("الملف المختار صغير جداً أو فارغ"))
+            }
+
+            val isValidAudio = runCatching {
+                val retriever = android.media.MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(temp.absolutePath)
+                    val durationMs = retriever.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
+                    )?.toLongOrNull() ?: 0L
+                    val hasAudio = retriever.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO
+                    )
+                    durationMs > 0L || hasAudio == "yes"
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }.getOrDefault(false)
+
+            if (!isValidAudio) {
+                runCatching { temp.delete() }
+                return@withContext Result.failure(
+                    IllegalArgumentException("هذا الملف غير مدعوم كملف صوتي، اختر MP3 أو M4A أو WAV")
+                )
+            }
+
+            if (target.exists()) target.delete()
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+
+            customPrefs(appCtx).edit().putString(customNamePrefKey(targetId), displayName).apply()
+            Result.success(displayName)
+        } catch (e: CancellationException) {
+            runCatching { temp.delete() }
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to import custom Adhan for $targetId", e)
+            runCatching { temp.delete() }
+            Result.failure(e)
+        }
+    }
+
+    fun deleteCustomAdhan(context: Context, muezzinId: String) {
+        if (!AudioCatalog.isCustomMuezzinId(muezzinId)) return
+        val file = customAdhanFile(context, muezzinId)
+        val temp = File(file.parentFile, "${file.name}.tmp")
+        runCatching { if (file.exists()) file.delete() }
+        runCatching { if (temp.exists()) temp.delete() }
+        customPrefs(context).edit().remove(customNamePrefKey(muezzinId)).apply()
+    }
+
     fun bundledAdhanResId(
         muezzinId: String,
         prayerType: com.example.domain.model.PrayerType? = null
     ): Int {
-        if (prayerType == com.example.domain.model.PrayerType.FAJR && muezzinId == "alafasy") {
-            return com.example.R.raw.adhan_alafasy_fajr
-        }
         return when (muezzinId) {
             "alafasy" -> com.example.R.raw.adhan_alafasy
             "alafasy_day" -> com.example.R.raw.adhan_alafasy_fajr
             "makkah" -> com.example.R.raw.adhan_makkah
             "madinah" -> com.example.R.raw.adhan_madinah
             "abdulbasit" -> com.example.R.raw.adhan_abdulbasit
-            else -> com.example.R.raw.adhan_alafasy
+            else -> if (prayerType == com.example.domain.model.PrayerType.FAJR) {
+                com.example.R.raw.adhan_alafasy_fajr
+            } else {
+                com.example.R.raw.adhan_alafasy
+            }
         }
     }
 
     fun getDownloadedAdhanFile(context: Context, muezzinId: String): File? {
+        if (AudioCatalog.isCustomMuezzinId(muezzinId)) {
+            return getCustomAdhanFile(context, muezzinId)
+        }
         val file = fileForKey(context, adhanKey(muezzinId))
-        return file.takeIf { it.exists() && it.length() > 16_384L }
+        return file.takeIf { it.exists() && it.length() > MIN_AUDIO_BYTES }
     }
 
     fun getDownloadedAdhkarFile(context: Context, reciterId: String, isMorning: Boolean): File? {

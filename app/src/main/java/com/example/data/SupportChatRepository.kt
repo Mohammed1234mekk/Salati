@@ -844,6 +844,14 @@ class SupportChatRepository(
                 }
                 if (suspended) {
                     revokeVerifiedBadge(targetUid)
+                    runCatching {
+                        writeAdminAuditLog(
+                            action = "ADMIN_SUSPENDED",
+                            targetEmail = email,
+                            targetName = email.substringBefore("@"),
+                            details = "أوقف المالك حساب الأدمن مؤقتاً وسحب شارة التوثيق"
+                        )
+                    }
                 } else {
                     grantVerifiedBadge(targetUid, "ADMIN")
                 }
@@ -857,27 +865,183 @@ class SupportChatRepository(
         }
     }
 
-    suspend fun removeAdmin(rawEmail: String): Result<Unit> {
+    suspend fun countOpenThreadsAssignedTo(adminUid: String?): Int {
+        val cleanUid = adminUid?.trim().orEmpty()
+        if (cleanUid.isEmpty()) return 0
+        return try {
+            val snap = db.collection("supportThreads")
+                .whereEqualTo("assignedAdminUid", cleanUid)
+                .get()
+                .await()
+            snap.documents.count { it.getString("status") != "CLOSED" }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    /**
+     * Owner-only revocation of an approved admin:
+     * 1) Calls Cloud Function `revokeAdminRole` when deployed (clears custom claims + revokes refresh tokens).
+     * 2) Falls back cleanly to direct Firestore revocation (enforced by Primary Owner security rules)
+     *    so revocation, conversation reassignment, badge removal, and audit logging work immediately.
+     * Never deletes support threads or messages.
+     */
+    suspend fun removeAdmin(
+        rawEmail: String,
+        reassignToUid: String? = null,
+        reassignToName: String? = null
+    ): Result<Int> {
         val email = rawEmail.trim().lowercase()
         val path = "admins/$email"
         return try {
             requirePrimaryOwner()
+            require(email != PRIMARY_OWNER_EMAIL.lowercase()) { "لا يمكن إلغاء حساب المالك الأساسي" }
+
+            val cleanTargetReassignUid = reassignToUid?.trim().orEmpty()
+            val cleanTargetReassignName = if (cleanTargetReassignUid.isNotEmpty()) {
+                reassignToName?.trim()?.take(80).orEmpty().ifBlank { "أدمن" }
+            } else ""
+
+            // Try server-side Cloud Function first to clear custom claims & revoke active refresh tokens
+            val cfResult = tryInvokeRevokeAdminFunction(email, cleanTargetReassignUid, cleanTargetReassignName)
+            if (cfResult != null) {
+                return Result.success(cfResult)
+            }
+
+            // Direct Owner-authenticated Firestore fallback (also handles immediate UI revocation)
             val adminRef = db.collection("admins").document(email)
             val existing = adminRef.get().await()
-            val activatedUid = existing.getString("activatedUid")
-            adminRef.delete().await()
-            db.collection("approvedAdminEmails").document(sha256Hex(email)).delete().await()
-            val targetUid = activatedUid?.takeIf { it.isNotBlank() } ?: findAdminRequestUidByEmail(email)
+            val displayName = existing.getString("displayName")?.takeIf { it.isNotBlank() }
+                ?: email.substringBefore("@")
+            val activatedUid = existing.getString("activatedUid")?.takeIf { it.isNotBlank() }
+
+            val matchingReqs = runCatching {
+                db.collection("adminRequests").whereEqualTo("email", email).get().await().documents
+            }.getOrDefault(emptyList())
+            val targetUid = activatedUid ?: matchingReqs.firstOrNull()?.id
+
+            val safeReassignUid = if (cleanTargetReassignUid.isNotEmpty() && cleanTargetReassignUid != targetUid) {
+                cleanTargetReassignUid
+            } else ""
+            val safeReassignName = if (safeReassignUid.isNotEmpty()) cleanTargetReassignName else ""
+
+            var reassignedCount = 0
             if (!targetUid.isNullOrBlank()) {
-                revokeVerifiedBadge(targetUid)
+                val assignedThreads = runCatching {
+                    db.collection("supportThreads")
+                        .whereEqualTo("assignedAdminUid", targetUid)
+                        .get()
+                        .await()
+                        .documents
+                        .filter { it.getString("status") != "CLOSED" }
+                }.getOrDefault(emptyList())
+
+                for (chunk in assignedThreads.chunked(400)) {
+                    val batch = db.batch()
+                    for (doc in chunk) {
+                        batch.update(
+                            doc.reference,
+                            mapOf(
+                                "assignedAdminUid" to safeReassignUid,
+                                "assignedAdminName" to safeReassignName,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                    reassignedCount += chunk.size
+                }
             }
-            Result.success(Unit)
+
+            val revokeBatch = db.batch()
+            if (existing.exists()) revokeBatch.delete(adminRef)
+            revokeBatch.delete(db.collection("approvedAdminEmails").document(sha256Hex(email)))
+            if (!targetUid.isNullOrBlank()) {
+                revokeBatch.delete(db.collection("verifiedAdmins").document(targetUid))
+            }
+            for (reqDoc in matchingReqs) {
+                revokeBatch.update(
+                    reqDoc.reference,
+                    mapOf(
+                        "status" to "SUSPENDED",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            revokeBatch.commit().await()
+
+            val reassignSummary = if (safeReassignUid.isNotEmpty()) {
+                "نقل $reassignedCount محادثة مفتوحة إلى $safeReassignName"
+            } else {
+                "نقل $reassignedCount محادثة مفتوحة إلى قائمة غير معيّنة"
+            }
+            runCatching {
+                writeAdminAuditLog(
+                    action = "ADMIN_REVOKED",
+                    targetEmail = email,
+                    targetName = displayName,
+                    details = "ألغى المالك صلاحية الأدمن وسحب التوثيق ($reassignSummary)"
+                )
+            }
+            Result.success(reassignedCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
+    }
+
+    private suspend fun tryInvokeRevokeAdminFunction(
+        email: String,
+        reassignToUid: String,
+        reassignToName: String
+    ): Int? = try {
+        val functions = com.google.firebase.functions.FirebaseFunctions.getInstance()
+        val payload = hashMapOf<String, Any>(
+            "email" to email,
+            "reassignToUid" to reassignToUid,
+            "reassignToName" to reassignToName
+        )
+        val result = functions.getHttpsCallable("revokeAdminRole").call(payload).await()
+        val map = result.data as? Map<*, *>
+        if (map?.get("ok") == true) {
+            (map["reassignedCount"] as? Number)?.toInt() ?: 0
+        } else {
+            null
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Cloud Functions may not be deployed yet — allow direct Firestore owner revocation
+        null
+    }
+
+    private suspend fun writeAdminAuditLog(
+        action: String,
+        targetEmail: String,
+        targetName: String,
+        details: String
+    ) {
+        val owner = auth.currentUser ?: return
+        val randHex = java.util.UUID.randomUUID().toString().replace("-", "").take(24).lowercase()
+        val logId = "log_$randHex"
+        val revId = "rev_$randHex"
+        db.collection("securityAuditLogs").document(logId).set(
+            mapOf(
+                "action" to action,
+                "requestId" to revId,
+                "targetEmail" to targetEmail.trim().lowercase(),
+                "targetName" to targetName.trim().take(80),
+                "actorUid" to owner.uid,
+                "actorEmail" to owner.email.orEmpty().trim().lowercase(),
+                "actorRole" to "OWNER",
+                "details" to details.take(300),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
     }
 
     private suspend fun findAdminRequestUidByEmail(email: String): String? = try {

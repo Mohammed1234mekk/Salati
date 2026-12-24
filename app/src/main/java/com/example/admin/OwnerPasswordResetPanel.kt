@@ -641,6 +641,8 @@ private fun SecurityAuditLogRow(
         "RESET_REJECTED" -> "رفض المالك" to MaterialTheme.colorScheme.error
         "RESET_LINK_SENT" -> "إرسال رابط آمن" to VerifiedBlue
         "RESET_EXPIRED" -> "انتهاء الصلاحية" to MaterialTheme.colorScheme.onSurfaceVariant
+        "ADMIN_REVOKED" -> "إلغاء أدمن" to MaterialTheme.colorScheme.error
+        "ADMIN_SUSPENDED" -> "إيقاف أدمن" to WarmGoldGlow
         else -> log.action to MaterialTheme.colorScheme.onSurfaceVariant
     }
 

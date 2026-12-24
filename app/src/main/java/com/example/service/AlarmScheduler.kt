@@ -7,6 +7,8 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import com.example.MainActivity
+import com.example.data.PrayerOverridesDoc
+import com.example.data.PrayerOverridesStore
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.PrayerType
 import com.example.domain.model.UserPreferences
@@ -26,10 +28,13 @@ object AlarmScheduler {
     const val REMINDER_IQAMA_10 = "iqama_10"
     const val REMINDER_CHECK_IN_40 = "check_in_40"
 
+    const val ACTION_DAILY_REFRESH = "com.example.salati.ACTION_DAILY_REFRESH"
+
     private const val PRE_ADHAN_OFFSET_MS = 15L * 60L * 1000L
     private const val IQAMA_OFFSET_MS = 10L * 60L * 1000L
     private const val CHECK_IN_40_OFFSET_MS = 40L * 60L * 1000L
     private const val TEST_ADHAN_REQUEST_CODE = 2999
+    private const val DAILY_REFRESH_REQUEST_CODE = 5999
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -78,7 +83,11 @@ object AlarmScheduler {
         )
     }
 
-    fun scheduleAllUpcoming(context: Context, prefs: UserPreferences) {
+    fun scheduleAllUpcoming(
+        context: Context,
+        prefs: UserPreferences,
+        ownerOverrides: PrayerOverridesDoc = PrayerOverridesStore.load(context)
+    ) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val now = System.currentTimeMillis()
         val cityTz = PrayerTimeCalculator.resolveTimeZone(prefs)
@@ -101,7 +110,8 @@ object AlarmScheduler {
             method = prefs.calculationMethod,
             madhab = prefs.asrMadhab,
             timeZone = cityTz,
-            offsets = offsets
+            offsets = offsets,
+            ownerOverrides = ownerOverrides
         )
 
         cal.add(Calendar.DAY_OF_YEAR, 1)
@@ -114,11 +124,12 @@ object AlarmScheduler {
             method = prefs.calculationMethod,
             madhab = prefs.asrMadhab,
             timeZone = cityTz,
-            offsets = offsets
+            offsets = offsets,
+            ownerOverrides = ownerOverrides
         )
 
         PrayerType.entries.forEach { type ->
-            val pending = createAdhanPendingIntent(context, type, prefs.muezzinId, prefs.appLanguage)
+            val pending = createAdhanPendingIntent(context, type, prefs.muezzinIdFor(type), prefs.appLanguage)
             val showPending = createAdhanShowPendingIntent(context, type, type.requestCode + 100)
             alarmManager.cancel(pending)
 
@@ -216,6 +227,47 @@ object AlarmScheduler {
                 }
             }
         }
+
+        // Always arm a daily 00:01 AM refresh in the selected city's timezone
+        // so prayer times & alarms roll over every single day even if all prayers are muted
+        // or the user does not open the app.
+        scheduleDailyMidnightRefresh(context, prefs)
+    }
+
+    fun scheduleDailyMidnightRefresh(context: Context, prefs: UserPreferences) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val cityTz = PrayerTimeCalculator.resolveTimeZone(prefs)
+        val now = System.currentTimeMillis()
+        val nextRefresh = Calendar.getInstance(cityTz).apply {
+            timeInMillis = now
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 1)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= now + 5_000L) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }.timeInMillis
+
+        val intent = Intent(context, com.example.receiver.DailyPrayerRefreshReceiver::class.java).apply {
+            action = ACTION_DAILY_REFRESH
+        }
+        val pending = PendingIntent.getBroadcast(
+            context,
+            DAILY_REFRESH_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val showPending = createAdhanShowPendingIntent(context, PrayerType.FAJR, DAILY_REFRESH_REQUEST_CODE + 1)
+        alarmManager.cancel(pending)
+        scheduleExactOrFallback(
+            alarmManager = alarmManager,
+            triggerAt = nextRefresh,
+            pending = pending,
+            showPending = showPending,
+            useAlarmClock = false,
+            tag = "DAILY_MIDNIGHT_REFRESH"
+        )
     }
 
     private fun scheduleExactOrFallback(

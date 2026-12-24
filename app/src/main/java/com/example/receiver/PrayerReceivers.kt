@@ -76,6 +76,7 @@ class BootReceiver : BroadcastReceiver() {
         if (action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
             action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            action == Intent.ACTION_DATE_CHANGED ||
             action == Intent.ACTION_TIME_CHANGED ||
             action == Intent.ACTION_TIMEZONE_CHANGED ||
             action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
@@ -91,6 +92,51 @@ class BootReceiver : BroadcastReceiver() {
                 } finally {
                     pendingResult.finish()
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Fires daily at 00:01 AM in the selected city's timezone to recalculate the new day's
+ * prayer times, pull any updated Owner prayer/date overrides if online, reschedule all
+ * Adhan & reminder alarms, and arm tomorrow's daily rollover trigger.
+ */
+class DailyPrayerRefreshReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val appCtx = context.applicationContext
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Salati::DailyRefreshWakeLock")
+        runCatching { wakeLock?.acquire(15_000L) }
+
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val prefs = LocalPreferencesStore(appCtx).getPreferences()
+                val cachedOverrides = com.example.data.PrayerOverridesStore.load(appCtx)
+                val freshOverrides = runCatching {
+                    kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                        com.example.data.PrayerOverridesRepository(appCtx)
+                            .fetchOverridesFromServer()
+                            .getOrNull()
+                    }
+                }.getOrNull()
+                val effectiveOverrides = if (freshOverrides != null) {
+                    com.example.data.PrayerOverridesStore.save(appCtx, freshOverrides)
+                    freshOverrides
+                } else {
+                    cachedOverrides
+                }
+                AlarmScheduler.scheduleAllUpcoming(appCtx, prefs, effectiveOverrides)
+            } catch (e: Exception) {
+                Log.w("DailyPrayerRefresh", "Daily prayer refresh failed", e)
+                runCatching {
+                    val prefs = LocalPreferencesStore(appCtx).getPreferences()
+                    AlarmScheduler.scheduleDailyMidnightRefresh(appCtx, prefs)
+                }
+            } finally {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+                pendingResult.finish()
             }
         }
     }

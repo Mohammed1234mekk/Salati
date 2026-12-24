@@ -89,6 +89,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -162,6 +165,7 @@ fun SalatiAppRoot(
     val audioState by viewModel.audioState.collectAsStateWithLifecycle()
     val offlineDownloads by viewModel.offlineDownloads.collectAsStateWithLifecycle()
     val offlineBytesUsed by viewModel.offlineBytesUsed.collectAsStateWithLifecycle()
+    val customAdhanTick by viewModel.customAdhanRefreshTick.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val syncMessage by viewModel.syncMessage.collectAsStateWithLifecycle()
     val isRefreshingLocation by viewModel.isRefreshingLocation.collectAsStateWithLifecycle()
@@ -227,6 +231,7 @@ fun SalatiAppRoot(
                         audioState = audioState,
                         offlineDownloads = offlineDownloads,
                         offlineBytesUsed = offlineBytesUsed,
+                        customAdhanTick = customAdhanTick,
                         statusMessage = statusMessage,
                         syncMessage = syncMessage,
                         isRefreshingLocation = isRefreshingLocation,
@@ -249,6 +254,7 @@ private fun MainScaffoldContent(
     audioState: com.example.service.AudioPlaybackState,
     offlineDownloads: Map<String, com.example.service.AudioDownloadState>,
     offlineBytesUsed: Long,
+    customAdhanTick: Int,
     statusMessage: String?,
     syncMessage: String?,
     isRefreshingLocation: Boolean,
@@ -267,6 +273,23 @@ private fun MainScaffoldContent(
     var serverConfig by remember { mutableStateOf(ServerConfigDoc()) }
     var adminBypassMaintenance by rememberSaveable { mutableStateOf(false) }
     var isRecheckingMaintenance by remember { mutableStateOf(false) }
+    val serverLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(serverLifecycleOwner, serverRepo) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && serverRepo != null) {
+                maintenanceScope.launch {
+                    serverRepo.fetchConfigFromServer().onSuccess { fresh ->
+                        serverConfig = fresh
+                        if (!fresh.isMaintenanceMode) {
+                            adminBypassMaintenance = false
+                        }
+                    }
+                }
+            }
+        }
+        serverLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { serverLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(serverRepo) {
         serverRepo?.observeConfig()
             ?.catch { }
@@ -428,10 +451,18 @@ private fun MainScaffoldContent(
         }
     }
 
-    // Pre-create Adhan (service + fallback sound) and reminder notification channels on startup/voice change
-    LaunchedEffect(prefs.muezzinId) {
-        AdhanForegroundService.ensureAllChannels(context, prefs.muezzinId, PrayerType.DHUHR)
-        AdhanForegroundService.ensureAllChannels(context, prefs.muezzinId, PrayerType.FAJR)
+    // Pre-create Adhan (service + fallback sound) and reminder notification channels for every chosen voice
+    LaunchedEffect(
+        prefs.muezzinId,
+        prefs.fajrMuezzinId,
+        prefs.dhuhrMuezzinId,
+        prefs.asrMuezzinId,
+        prefs.maghribMuezzinId,
+        prefs.ishaMuezzinId
+    ) {
+        PrayerType.entries.forEach { type ->
+            AdhanForegroundService.ensureAllChannels(context, prefs.muezzinIdFor(type), type)
+        }
         com.example.receiver.PrayerReminderReceiver.ensureChannel(context)
     }
 
@@ -453,7 +484,7 @@ private fun MainScaffoldContent(
     val triggerAdhanPreview = {
         requestNotificationsIfNeeded()
         val nextType = schedule.nextPrayer?.type ?: PrayerType.FAJR
-        AdhanForegroundService.startPreview(context, nextType, prefs.muezzinId, prefs.appLanguage)
+        AdhanForegroundService.startPreview(context, nextType, prefs.muezzinIdFor(nextType), prefs.appLanguage)
     }
 
     val triggerBackgroundAdhanTest = {
@@ -462,7 +493,7 @@ private fun MainScaffoldContent(
         com.example.service.AlarmScheduler.scheduleTestAdhanInSeconds(
             context = context,
             prayerType = nextType,
-            muezzinId = prefs.muezzinId,
+            muezzinId = prefs.muezzinIdFor(nextType),
             lang = prefs.appLanguage,
             delaySeconds = 10
         )
@@ -684,13 +715,17 @@ private fun MainScaffoldContent(
                                 audioState = audioState,
                                 offlineDownloads = offlineDownloads,
                                 offlineBytesUsed = offlineBytesUsed,
+                                customAdhanTick = customAdhanTick,
                                 onDownloadAdhkar = viewModel::downloadAdhkarAudio,
                                 onDownloadAdhan = viewModel::downloadAdhanAudio,
                                 onDeleteOfflineAudio = viewModel::deleteOfflineAudio,
+                                onImportCustomAdhan = viewModel::importCustomAdhanFromUri,
+                                onDeleteCustomAdhan = viewModel::deleteCustomAdhan,
                                 onSelectCity = viewModel::selectCity,
                                 onSelectMethod = viewModel::setCalculationMethod,
                                 onSelectMadhab = viewModel::setAsrMadhab,
                                 onSelectMuezzin = viewModel::setMuezzin,
+                                onSelectPrayerMuezzin = viewModel::setPrayerMuezzin,
                                 onPreviewMuezzin = viewModel::previewMuezzinVoice,
                                 onStopAudio = viewModel::stopAudio,
                                 onToggleOverlay = viewModel::setOverlayEnabled,
@@ -752,7 +787,13 @@ private fun MainScaffoldContent(
                 if (!isRecheckingMaintenance && serverRepo != null) {
                     isRecheckingMaintenance = true
                     maintenanceScope.launch {
-                        serverRepo.pingServerMillis()
+                        serverRepo.fetchConfigFromServer()
+                            .onSuccess { fresh ->
+                                serverConfig = fresh
+                                if (!fresh.isMaintenanceMode) {
+                                    adminBypassMaintenance = false
+                                }
+                            }
                         isRecheckingMaintenance = false
                     }
                 }

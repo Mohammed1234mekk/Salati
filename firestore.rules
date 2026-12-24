@@ -128,15 +128,31 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidHttpsUrl(url, maxLen) {
+      return url is string && url.size() <= maxLen && url.matches('^https://[^\\s]+\\.[^\\s]+$');
+    }
+
     function isValidForumPost(data) {
       return data.authorId is string && data.authorId == request.auth.uid &&
         data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
         data.text is string && data.text.size() <= 2000 &&
-        data.mediaKind is string && data.mediaKind in ['NONE', 'IMAGE', 'VIDEO'] &&
+        data.mediaKind is string && data.mediaKind in ['NONE', 'IMAGE', 'VIDEO', 'LINK'] &&
         (!('mediaPreviewBase64' in data) || (data.mediaPreviewBase64 is string && data.mediaPreviewBase64.size() <= 260000)) &&
         (!('mediaFileName' in data) || (data.mediaFileName is string && data.mediaFileName.size() <= 120)) &&
-        (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 500 && data.videoUrl.matches('^https://.+\\..+$'))) &&
-        (data.text.size() > 0 || data.mediaKind != 'NONE' || ('videoUrl' in data && data.videoUrl.size() > 0)) &&
+        (!('videoUrl' in data) || isValidHttpsUrl(data.videoUrl, 500)) &&
+        (!('mediaUrl' in data) || isValidHttpsUrl(data.mediaUrl, 1000)) &&
+        (!('mediaStoragePath' in data) || (data.mediaStoragePath is string && data.mediaStoragePath.size() <= 300 && (data.mediaStoragePath == '' || data.mediaStoragePath.matches('^forum/.+$')))) &&
+        (!('thumbnailUrl' in data) || isValidHttpsUrl(data.thumbnailUrl, 1000)) &&
+        (!('videoDurationMs' in data) || (data.videoDurationMs is int && data.videoDurationMs >= 0 && data.videoDurationMs <= 86400000)) &&
+        (!('linkUrl' in data) || isValidHttpsUrl(data.linkUrl, 500)) &&
+        (!('linkTitle' in data) || (data.linkTitle is string && data.linkTitle.size() <= 120)) &&
+        (
+          data.text.size() > 0 ||
+          data.mediaKind != 'NONE' ||
+          ('videoUrl' in data && data.videoUrl.size() > 0) ||
+          ('mediaUrl' in data && data.mediaUrl.size() > 0) ||
+          ('linkUrl' in data && data.linkUrl.size() > 0)
+        ) &&
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -146,6 +162,33 @@ service cloud.firestore {
         data.forumEnabled is bool &&
         data.supportEnabled is bool &&
         data.broadcastMessage is string && data.broadcastMessage.size() <= 400 &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPrayerOffset(v) {
+      return v is int && v >= -180 && v <= 180;
+    }
+
+    function isOptionalFixedTime(t) {
+      return t is string && (t == '' || t.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$'));
+    }
+
+    function isValidPrayerOverrides(data) {
+      return isValidPrayerOffset(data.fajrOffsetMin) &&
+        isValidPrayerOffset(data.sunriseOffsetMin) &&
+        isValidPrayerOffset(data.dhuhrOffsetMin) &&
+        isValidPrayerOffset(data.asrOffsetMin) &&
+        isValidPrayerOffset(data.maghribOffsetMin) &&
+        isValidPrayerOffset(data.ishaOffsetMin) &&
+        isOptionalFixedTime(data.fajrFixedTime) &&
+        isOptionalFixedTime(data.sunriseFixedTime) &&
+        isOptionalFixedTime(data.dhuhrFixedTime) &&
+        isOptionalFixedTime(data.asrFixedTime) &&
+        isOptionalFixedTime(data.maghribFixedTime) &&
+        isOptionalFixedTime(data.ishaFixedTime) &&
+        data.hijriDayOffset is int && data.hijriDayOffset >= -30 && data.hijriDayOffset <= 30 &&
+        data.gregorianDayOffset is int && data.gregorianDayOffset >= -365 && data.gregorianDayOffset <= 365 &&
         data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -610,7 +653,9 @@ service cloud.firestore {
         incoming().keys().hasAll(['authorId', 'authorName', 'text', 'mediaKind', 'createdAt']) &&
         incoming().keys().hasOnly([
           'authorId', 'authorName', 'text', 'mediaKind',
-          'mediaPreviewBase64', 'mediaFileName', 'videoUrl', 'createdAt'
+          'mediaPreviewBase64', 'mediaFileName', 'videoUrl',
+          'mediaUrl', 'mediaStoragePath', 'thumbnailUrl',
+          'videoDurationMs', 'linkUrl', 'linkTitle', 'createdAt'
         ]) &&
         isValidForumPost(incoming());
 
@@ -618,12 +663,14 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(postId);
     }
 
-    // Live server control configuration managed strictly by verified admins
+    // Live server control configuration managed strictly by verified admins;
+    // prayer times & Hijri/Gregorian date overrides managed STRICTLY by Primary Owner only.
     match /appConfig/{configId} {
-      allow get: if configId == 'serverStatus';
+      allow get: if configId == 'serverStatus' || configId == 'prayerOverrides';
       allow list: if false;
 
-      allow create, update: if isAdmin() &&
+      allow create, update: if (
+        isAdmin() &&
         configId == 'serverStatus' &&
         incoming().keys().hasAll([
           'isMaintenanceMode', 'maintenanceMessage', 'forumEnabled',
@@ -633,7 +680,26 @@ service cloud.firestore {
           'isMaintenanceMode', 'maintenanceMessage', 'forumEnabled',
           'supportEnabled', 'broadcastMessage', 'updatedByUid', 'updatedAt'
         ]) &&
-        isValidServerConfig(incoming());
+        isValidServerConfig(incoming())
+      ) || (
+        isPrimaryOwner() &&
+        configId == 'prayerOverrides' &&
+        incoming().keys().hasAll([
+          'fajrOffsetMin', 'sunriseOffsetMin', 'dhuhrOffsetMin',
+          'asrOffsetMin', 'maghribOffsetMin', 'ishaOffsetMin',
+          'fajrFixedTime', 'sunriseFixedTime', 'dhuhrFixedTime',
+          'asrFixedTime', 'maghribFixedTime', 'ishaFixedTime',
+          'hijriDayOffset', 'gregorianDayOffset', 'updatedByUid', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'fajrOffsetMin', 'sunriseOffsetMin', 'dhuhrOffsetMin',
+          'asrOffsetMin', 'maghribOffsetMin', 'ishaOffsetMin',
+          'fajrFixedTime', 'sunriseFixedTime', 'dhuhrFixedTime',
+          'asrFixedTime', 'maghribFixedTime', 'ishaFixedTime',
+          'hijriDayOffset', 'gregorianDayOffset', 'updatedByUid', 'updatedAt'
+        ]) &&
+        isValidPrayerOverrides(incoming())
+      );
 
       allow delete: if false;
     }
@@ -753,10 +819,21 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isValidAdminRevokeLogId(requestId) {
+      return requestId is string && requestId.matches('^rev_[a-f0-9]{16,32}$');
+    }
+
     function isValidSecurityAuditLog(data) {
       return data.action is string &&
-        data.action in ['RESET_REQUESTED', 'RESET_APPROVED', 'RESET_REJECTED', 'RESET_EXPIRED', 'RESET_LINK_SENT'] &&
-        data.requestId is string && isValidResetRequestId(data.requestId) &&
+        data.action in [
+          'RESET_REQUESTED', 'RESET_APPROVED', 'RESET_REJECTED',
+          'RESET_EXPIRED', 'RESET_LINK_SENT',
+          'ADMIN_REVOKED', 'ADMIN_SUSPENDED'
+        ] &&
+        data.requestId is string && (
+          isValidResetRequestId(data.requestId) ||
+          (data.action in ['ADMIN_REVOKED', 'ADMIN_SUSPENDED'] && isValidAdminRevokeLogId(data.requestId))
+        ) &&
         data.targetEmail is string && isValidEmailKey(data.targetEmail) &&
         data.targetName is string && data.targetName.size() <= 80 &&
         data.actorUid is string && data.actorUid.size() <= 128 &&

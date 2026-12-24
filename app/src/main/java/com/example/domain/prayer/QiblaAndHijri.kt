@@ -52,9 +52,14 @@ object HijriDateHelper {
 
     fun formatTodayArabic(
         nowMillis: Long = System.currentTimeMillis(),
-        lang: AppLanguage = AppLanguage.ARABIC
+        lang: AppLanguage = AppLanguage.ARABIC,
+        dayOffset: Int = 0,
+        timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()
     ): String {
-        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+            if (dayOffset != 0) add(Calendar.DAY_OF_YEAR, dayOffset)
+        }
         val y = cal.get(Calendar.YEAR)
         val m = cal.get(Calendar.MONTH) + 1
         val d = cal.get(Calendar.DAY_OF_MONTH)

@@ -108,8 +108,30 @@ object AudioCatalog {
         )
     )
 
-    fun findMuezzin(id: String): AdhanVoice =
-        muezzins.firstOrNull { it.id == id } ?: muezzins.first()
+    const val CUSTOM_ADHAN_ID = "custom_local"
+    const val CUSTOM_FAJR_ADHAN_ID = "custom_local_fajr"
+
+    fun isCustomMuezzinId(id: String): Boolean =
+        id == CUSTOM_ADHAN_ID || id == CUSTOM_FAJR_ADHAN_ID
+
+    fun customMuezzinIdFor(prayerType: PrayerType?): String =
+        if (prayerType == PrayerType.FAJR) CUSTOM_FAJR_ADHAN_ID else CUSTOM_ADHAN_ID
+
+    fun findMuezzin(id: String): AdhanVoice = when (id) {
+        CUSTOM_FAJR_ADHAN_ID -> AdhanVoice(
+            id = CUSTOM_FAJR_ADHAN_ID,
+            name = "صوت أذان الفجر (من الهاتف)",
+            subtitle = "محفوظ محلياً على جهازك فقط",
+            streamUrl = ""
+        )
+        CUSTOM_ADHAN_ID -> AdhanVoice(
+            id = CUSTOM_ADHAN_ID,
+            name = "صوت أذان مخصص (من الهاتف)",
+            subtitle = "محفوظ محلياً على جهازك فقط",
+            streamUrl = ""
+        )
+        else -> muezzins.firstOrNull { it.id == id } ?: muezzins.first()
+    }
 
     fun findReciter(id: String): AdhkarReciter =
         adhkarReciters.firstOrNull { it.id == id } ?: adhkarReciters.first()
