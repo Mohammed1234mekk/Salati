@@ -49,21 +49,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Second standalone launcher app for owner-only Contact Us inbox -->
-        <activity
-            android:name=".admin.AdminInboxActivity"
-            android:exported="true"
-            android:label="@string/admin_app_name"
-            android:taskAffinity="com.aistudio.salati.admin"
-            android:launchMode="singleTask"
-            android:theme="@style/Theme.Salati.Admin"
-            android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-
         <!-- Dedicated lock-screen-capable Adhan alert screen -->
         <activity
             android:name=".ui.overlay.AdhanAlertActivity"

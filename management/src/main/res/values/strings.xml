@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Salati Management</string>
+    <string name="admin_app_name">Salati Management</string>
+    <string name="app_subtitle">إدارة صلاتي · لوحة التحكم والمراقبة</string>
+    <string name="cd_app_logo">شعار إدارة صلاتي</string>
+</resources>

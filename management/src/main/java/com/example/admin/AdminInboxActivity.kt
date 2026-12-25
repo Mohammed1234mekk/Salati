@@ -350,7 +350,13 @@ private fun AdminInboxRoot() {
                             credentialManager = credentialManager,
                             isAdminApp = true,
                             isEnglish = false,
-                            onAuthSuccess = { adminCheckNonce++ }
+                            onAuthSuccess = { adminCheckNonce++ },
+                            onPasswordResetStatusChanged = { ctx, status ->
+                                AdminApprovalNotifications.notifyAdminPasswordResetStatus(ctx, status)
+                            },
+                            cachedAdminNameProvider = { ctx ->
+                                AdminProfileManager(ctx).load().fullName
+                            }
                         )
                     }
                 }

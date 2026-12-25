@@ -24,4 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Salati"
 
-include(":app")
+include(":app", ":management")

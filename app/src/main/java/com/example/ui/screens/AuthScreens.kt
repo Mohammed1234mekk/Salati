@@ -68,8 +68,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.credentials.CredentialManager
-import com.example.admin.AdminApprovalNotifications
-import com.example.admin.AdminProfileManager
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.reloadCurrentUser
 import com.example.auth.resendEmailVerification
@@ -109,6 +107,8 @@ fun SalatiAuthCard(
     showCloseButton: Boolean = false,
     onClose: () -> Unit = {},
     onAuthSuccess: (mode: AuthMode) -> Unit,
+    onPasswordResetStatusChanged: ((android.content.Context, String) -> Unit)? = null,
+    cachedAdminNameProvider: ((android.content.Context) -> String)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -168,7 +168,7 @@ fun SalatiAuthCard(
                             PasswordResetRequestDoc.STATUS_EXPIRED
                         )
                     ) {
-                        AdminApprovalNotifications.notifyAdminPasswordResetStatus(context, effective)
+                        onPasswordResetStatusChanged?.invoke(context, effective)
                     }
                     resetStore?.setLastNotifiedStatus(reqId, effective)
                 }
@@ -538,7 +538,7 @@ fun SalatiAuthCard(
                                         )
                                     } else {
                                         val cachedName = runCatching {
-                                            AdminProfileManager(context).load().fullName
+                                            cachedAdminNameProvider?.invoke(context).orEmpty()
                                         }.getOrDefault("")
                                         repo.submitForgotPasswordRequest(
                                             context = context,
