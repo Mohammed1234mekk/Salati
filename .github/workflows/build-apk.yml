@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APKs (Salati & Salati Management)
 
 on:
   push:
@@ -19,6 +19,15 @@ on:
         options:
           - debug
           - release
+      target_app:
+        description: "التطبيق المطلوب بناؤه"
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - salati
+          - management
 
 concurrency:
   group: android-apk-${{ github.workflow }}-${{ github.ref }}
@@ -28,13 +37,14 @@ permissions:
   contents: read
 
 jobs:
-  build-apk:
-    name: Build Salati APK
+  build-apks:
+    name: Build Salati & Management APKs
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
     env:
       BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
+      TARGET_APP: ${{ github.event.inputs.target_app || 'both' }}
 
     steps:
       - name: Checkout repository
@@ -99,18 +109,34 @@ jobs:
             exit 1
           fi
 
+          if [ "${DECODED_GOOGLE_SERVICES:-false}" = "true" ] || [ ! -f management/google-services.json ]; then
+            cp app/google-services.json management/google-services.json
+            echo "COPIED_MANAGEMENT_GS=true" >> "$GITHUB_ENV"
+            echo "Synced management/google-services.json from app/google-services.json"
+          fi
+
           python3 -c '
-          import json, sys
-          data = json.load(open("app/google-services.json"))
-          has_web_client = any(
-              oc.get("client_type") == 3
-              for c in data.get("client", [])
-              for oc in c.get("oauth_client", [])
-          )
-          if not has_web_client:
-              print("::error::app/google-services.json is missing OAuth Web client (client_type: 3), so default_web_client_id will not be generated.")
-              sys.exit(1)
-          print("Verified app/google-services.json contains OAuth Web client (client_type: 3).")
+          import json, os, sys
+          target = os.environ.get("TARGET_APP", "both")
+          def check(path, required_pkg):
+              data = json.load(open(path))
+              pkgs = [c.get("client_info", {}).get("android_client_info", {}).get("package_name") for c in data.get("client", [])]
+              if required_pkg not in pkgs:
+                  print(f"::error::{path} is missing Android package {required_pkg}. Found: {pkgs}")
+                  sys.exit(1)
+              has_web_client = any(
+                  oc.get("client_type") == 3
+                  for c in data.get("client", [])
+                  for oc in c.get("oauth_client", [])
+              )
+              if not has_web_client:
+                  print(f"::error::{path} is missing OAuth Web client (client_type: 3).")
+                  sys.exit(1)
+              print(f"Verified {path} for {required_pkg} with OAuth Web client.")
+          if target in ("both", "salati"):
+              check("app/google-services.json", "com.aistudio.salati.kpmzqv")
+          if target in ("both", "management"):
+              check("management/google-services.json", "com.salati.management")
           '
 
       - name: Prepare debug keystore
@@ -135,14 +161,6 @@ jobs:
           SHA256_LINE=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -i "SHA256:" | head -n 1 || true)
           echo "Debug Keystore $SHA1_LINE"
           echo "Debug Keystore $SHA256_LINE"
-          SHA1_HEX=$(printf '%s' "$SHA1_LINE" | sed 's/.*SHA1:[[:space:]]*//' | tr -d ':' | tr '[:upper:]' '[:lower:]')
-          if [ -n "$SHA1_HEX" ] && [ -f app/google-services.json ]; then
-            if ! grep -qi "$SHA1_HEX" app/google-services.json; then
-              echo "::warning::Debug keystore SHA-1 ($SHA1_HEX) is NOT registered in app/google-services.json! Google Sign-In will fail until you add this SHA-1 in Firebase Console (Project Settings -> Android app com.aistudio.salati.kpmzqv) or commit debug.keystore.base64."
-            else
-              echo "Verified debug keystore SHA-1 matches app/google-services.json."
-            fi
-          fi
 
       - name: Prepare release keystore
         if: env.BUILD_TYPE == 'release'
@@ -158,41 +176,67 @@ jobs:
           printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
           echo "Decoded release keystore to my-upload-key.jks"
 
-      - name: Build Debug APK
+      - name: Build Debug APKs
         if: env.BUILD_TYPE == 'debug'
-        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+        run: |
+          TASKS=""
+          if [ "$TARGET_APP" = "both" ] || [ "$TARGET_APP" = "salati" ]; then
+            TASKS="$TASKS :app:assembleDebug"
+          fi
+          if [ "$TARGET_APP" = "both" ] || [ "$TARGET_APP" = "management" ]; then
+            TASKS="$TASKS :management:assembleDebug"
+          fi
+          ./gradlew $TASKS --stacktrace --no-daemon
 
-      - name: Build Release APK
+      - name: Build Release APKs
         if: env.BUILD_TYPE == 'release'
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --stacktrace --no-daemon
-
-      - name: Prepare APK artifact metadata
-        id: apk_info
         run: |
-          if [ "$BUILD_TYPE" = "release" ]; then
-            APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-            ARTIFACT_NAME="salati-release-apk"
-          else
-            APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-            ARTIFACT_NAME="salati-debug-apk"
+          TASKS=""
+          if [ "$TARGET_APP" = "both" ] || [ "$TARGET_APP" = "salati" ]; then
+            TASKS="$TASKS :app:assembleRelease"
           fi
-          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
-            echo "::error::APK file not found after build."
-            exit 1
+          if [ "$TARGET_APP" = "both" ] || [ "$TARGET_APP" = "management" ]; then
+            TASKS="$TASKS :management:assembleRelease"
           fi
-          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
-          echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
-          ls -lh "$APK_PATH"
+          ./gradlew $TASKS --stacktrace --no-daemon
 
-      - name: Upload APK artifact
+      - name: Collect built APKs
+        run: |
+          mkdir -p artifacts
+          if [ "$BUILD_TYPE" = "release" ]; then
+            SUBDIR="release"
+          else
+            SUBDIR="debug"
+          fi
+          if [ "$TARGET_APP" = "both" ] || [ "$TARGET_APP" = "salati" ]; then
+            APP_APK=$(find "app/build/outputs/apk/$SUBDIR" -name "*.apk" | head -n 1)
+            cp "$APP_APK" "artifacts/Salati-${SUBDIR}.apk"
+          fi
+          if [ "$TARGET_APP" = "both" ] || [ "$TARGET_APP" = "management" ]; then
+            MGMT_APK=$(find "management/build/outputs/apk/$SUBDIR" -name "*.apk" | head -n 1)
+            cp "$MGMT_APK" "artifacts/Salati-Management-${SUBDIR}.apk"
+          fi
+          ls -lh artifacts/
+
+      - name: Upload Salati APK artifact
+        if: env.TARGET_APP == 'both' || env.TARGET_APP == 'salati'
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.apk_info.outputs.artifact_name }}
-          path: ${{ steps.apk_info.outputs.apk_path }}
+          name: Salati-${{ env.BUILD_TYPE }}-apk
+          path: artifacts/Salati-${{ env.BUILD_TYPE }}.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Salati Management APK artifact
+        if: env.TARGET_APP == 'both' || env.TARGET_APP == 'management'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Salati-Management-${{ env.BUILD_TYPE }}-apk
+          path: artifacts/Salati-Management-${{ env.BUILD_TYPE }}.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -202,4 +246,7 @@ jobs:
           rm -f my-upload-key.jks debug.keystore
           if [ "${DECODED_GOOGLE_SERVICES:-false}" = "true" ]; then
             rm -f app/google-services.json
+          fi
+          if [ "${COPIED_MANAGEMENT_GS:-false}" = "true" ]; then
+            rm -f management/google-services.json
           fi

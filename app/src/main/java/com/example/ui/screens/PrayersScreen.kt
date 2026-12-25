@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,11 +34,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -87,9 +93,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.data.ForumPostDoc
 import com.example.data.ForumRepository
+import com.example.data.ForumUrlKind
 import com.example.data.LocalForumPost
 import com.example.data.ServerConfigDoc
 import com.example.data.ServerConfigRepository
+import com.example.domain.model.AppLanguage
 import com.example.domain.model.AudioCatalog
 import kotlinx.coroutines.flow.catch
 import com.example.domain.model.DailyPrayerLog
@@ -169,12 +177,53 @@ fun PrayersScreen(
         when {
             newestCloud == null && newestLocal == null -> null
             cloudTime >= localTime && newestCloud != null -> {
-                Triple(newestCloud.text, newestCloud.mediaKind, newestCloud.authorName.ifBlank { "إدارة صلاتي" })
+                val explicitLink = newestCloud.linkUrl?.takeIf { ForumRepository.isValidHttpsUrl(it) }
+                val legacyUrl = newestCloud.videoUrl?.takeIf { ForumRepository.isValidHttpsUrl(it) }
+                val legacyKind = legacyUrl?.let { ForumRepository.classifyUrl(it) }
+                ForumPreviewSnippet(
+                    text = newestCloud.text,
+                    mediaKind = newestCloud.mediaKind,
+                    authorName = newestCloud.authorName.ifBlank { "إدارة صلاتي" },
+                    externalLinkUrl = explicitLink
+                        ?: legacyUrl?.takeIf { legacyKind == ForumUrlKind.EXTERNAL_LINK },
+                    externalLinkTitle = newestCloud.linkTitle
+                )
             }
             newestLocal != null -> {
-                Triple(newestLocal.text, newestLocal.mediaKind, newestLocal.authorName.ifBlank { "إدارة صلاتي" })
+                val explicitLink = newestLocal.linkUrl?.takeIf { ForumRepository.isValidHttpsUrl(it) }
+                val legacyUrl = newestLocal.videoUrl?.takeIf { ForumRepository.isValidHttpsUrl(it) }
+                val legacyKind = legacyUrl?.let { ForumRepository.classifyUrl(it) }
+                ForumPreviewSnippet(
+                    text = newestLocal.text,
+                    mediaKind = newestLocal.mediaKind,
+                    authorName = newestLocal.authorName.ifBlank { "إدارة صلاتي" },
+                    externalLinkUrl = explicitLink
+                        ?: legacyUrl?.takeIf { legacyKind == ForumUrlKind.EXTERNAL_LINK },
+                    externalLinkTitle = newestLocal.linkTitle
+                )
             }
             else -> null
+        }
+    }
+
+    val openForumExternalLink: (String) -> Unit = { rawUrl ->
+        val clean = rawUrl.trim()
+        if (!ForumRepository.isValidHttpsUrl(clean)) {
+            Toast.makeText(
+                context,
+                if (lang == AppLanguage.ENGLISH) "Invalid link address." else "هذا الرابط غير صالح.",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clean)))
+            }.onFailure {
+                Toast.makeText(
+                    context,
+                    if (lang == AppLanguage.ENGLISH) "Unable to open this link." else "تعذّر فتح هذا الرابط على جهازك.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
@@ -370,6 +419,7 @@ fun PrayersScreen(
                     ForumPreviewBanner(
                         totalCount = totalForumCount,
                         latestSnippet = latestForumSnippet,
+                        onOpenExternalLink = openForumExternalLink,
                         onClick = onOpenForum
                     )
                 }
@@ -413,12 +463,22 @@ fun PrayersScreen(
     }
 }
 
+private data class ForumPreviewSnippet(
+    val text: String,
+    val mediaKind: String,
+    val authorName: String,
+    val externalLinkUrl: String? = null,
+    val externalLinkTitle: String? = null
+)
+
 @Composable
 private fun ForumPreviewBanner(
     totalCount: Int,
-    latestSnippet: Triple<String, String, String>?,
+    latestSnippet: ForumPreviewSnippet?,
+    onOpenExternalLink: (String) -> Unit,
     onClick: () -> Unit
 ) {
+    val externalLinkUrl = latestSnippet?.externalLinkUrl?.takeIf { it.isNotBlank() }
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -434,114 +494,161 @@ private fun ForumPreviewBanner(
             .clickable(onClick = onClick)
             .testTag("prayers_forum_preview_card")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.size(42.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.Forum,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-
-            AnimatedContent(
-                targetState = latestSnippet,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                modifier = Modifier.weight(1f),
-                label = "forumBannerPreview"
-            ) { snippet ->
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = tr("المنتدى", "Forum"),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Forum,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
                         )
-                        if (totalCount > 0) {
-                            Surface(
-                                color = WarmGoldGlow.copy(alpha = 0.2f),
-                                shape = RoundedCornerShape(50.dp)
-                            ) {
-                                Text(
-                                    text = "$totalCount",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = WarmGoldGlow,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
-                                )
-                            }
-                        }
                     }
-                    if (snippet == null) {
-                        Text(
-                            text = tr(
-                                "تابع منشورات وفيديوهات إدارة صلاتي",
-                                "Follow posts & videos from Salati admins"
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    } else {
-                        val (text, mediaKind, _) = snippet
+                }
+
+                AnimatedContent(
+                    targetState = latestSnippet,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    modifier = Modifier.weight(1f),
+                    label = "forumBannerPreview"
+                ) { snippet ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            when (mediaKind) {
-                                "VIDEO" -> Icon(
-                                    imageVector = Icons.Filled.Videocam,
-                                    contentDescription = null,
-                                    tint = WarmGoldGlow,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                "IMAGE" -> Icon(
-                                    imageVector = Icons.Filled.Image,
-                                    contentDescription = null,
-                                    tint = WarmGoldGlow,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
                             Text(
-                                text = text.ifBlank {
-                                    when (mediaKind) {
-                                        "VIDEO" -> tr("فيديو جديد في المنتدى", "New video in forum")
-                                        "IMAGE" -> tr("صورة جديدة في المنتدى", "New photo in forum")
-                                        else -> tr("منشور جديد", "New post")
-                                    }
-                                },
+                                text = tr("المنتدى", "Forum"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (totalCount > 0) {
+                                Surface(
+                                    color = WarmGoldGlow.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(50.dp)
+                                ) {
+                                    Text(
+                                        text = "$totalCount",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = WarmGoldGlow,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (snippet == null) {
+                            Text(
+                                text = tr(
+                                    "تابع منشورات وفيديوهات إدارة صلاتي",
+                                    "Follow posts & videos from Salati admins"
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        } else {
+                            val linkUrl = snippet.externalLinkUrl?.takeIf { it.isNotBlank() }
+                            val linkLabel = snippet.externalLinkTitle?.takeIf { it.isNotBlank() }
+                                ?: linkUrl?.let { ForumRepository.extractHostLabel(it) }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                when {
+                                    linkUrl != null -> Icon(
+                                        imageVector = Icons.Filled.Link,
+                                        contentDescription = null,
+                                        tint = VerifiedBlue,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    snippet.mediaKind == "VIDEO" -> Icon(
+                                        imageVector = Icons.Filled.Videocam,
+                                        contentDescription = null,
+                                        tint = WarmGoldGlow,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    snippet.mediaKind == "IMAGE" -> Icon(
+                                        imageVector = Icons.Filled.Image,
+                                        contentDescription = null,
+                                        tint = WarmGoldGlow,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Text(
+                                    text = snippet.text.ifBlank {
+                                        when {
+                                            !linkLabel.isNullOrBlank() -> linkLabel
+                                            linkUrl != null -> tr("رابط جديد في المنتدى", "New link in forum")
+                                            snippet.mediaKind == "VIDEO" -> tr("فيديو جديد في المنتدى", "New video in forum")
+                                            snippet.mediaKind == "IMAGE" -> tr("صورة جديدة في المنتدى", "New photo in forum")
+                                            else -> tr("منشور جديد", "New post")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
+
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = tr("فتح المنتدى", "Open forum"),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = tr("فتح المنتدى", "Open forum"),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (externalLinkUrl != null) {
+                FilledTonalButton(
+                    onClick = { onOpenExternalLink(externalLinkUrl) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = VerifiedBlue.copy(alpha = 0.14f),
+                        contentColor = VerifiedBlue
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("prayers_forum_open_link_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Link,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = tr("فتح الرابط", "Open Link"),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
         }
     }
 }
