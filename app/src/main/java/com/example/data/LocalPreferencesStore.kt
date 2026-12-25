@@ -85,14 +85,17 @@ class LocalPreferencesStore(private val context: Context) {
 
     val preferencesFlow: Flow<UserPreferences> = context.salatiDataStore.data.map { p ->
         val cityName = p[Keys.CITY_NAME] ?: "القاهرة"
-        val resolvedTz = p[Keys.TIMEZONE_ID]
+        val lat = p[Keys.LATITUDE] ?: 30.0444
+        val lng = p[Keys.LONGITUDE] ?: 31.2357
+        val rawTz = p[Keys.TIMEZONE_ID]
             ?: PresetCities.findByName(cityName)?.timeZoneId
             ?: "Africa/Cairo"
+        val resolvedTz = PrayerTimeCalculator.inferTimeZoneId(cityName, lat, lng, rawTz)
 
         UserPreferences(
             cityName = cityName,
-            latitude = p[Keys.LATITUDE] ?: 30.0444,
-            longitude = p[Keys.LONGITUDE] ?: 31.2357,
+            latitude = lat,
+            longitude = lng,
             timeZoneId = resolvedTz,
             calculationMethod = enumValues<CalculationMethod>()
                 .firstOrNull { it.name == p[Keys.CALC_METHOD] } ?: CalculationMethod.EGYPT,
@@ -131,9 +134,12 @@ class LocalPreferencesStore(private val context: Context) {
 
     private fun resolveStoredCityTimeZone(p: androidx.datastore.preferences.core.Preferences): TimeZone {
         val cityName = p[Keys.CITY_NAME] ?: "القاهرة"
-        val tzId = p[Keys.TIMEZONE_ID]
+        val lat = p[Keys.LATITUDE] ?: 30.0444
+        val lng = p[Keys.LONGITUDE] ?: 31.2357
+        val rawTz = p[Keys.TIMEZONE_ID]
             ?: PresetCities.findByName(cityName)?.timeZoneId
             ?: TimeZone.getDefault().id
+        val tzId = PrayerTimeCalculator.inferTimeZoneId(cityName, lat, lng, rawTz)
         return TimeZone.getTimeZone(tzId)
     }
 
@@ -182,15 +188,19 @@ class LocalPreferencesStore(private val context: Context) {
         lat: Double,
         lng: Double,
         timeZoneId: String,
-        method: CalculationMethod? = null
+        method: CalculationMethod? = null,
+        autoLocationEnabled: Boolean? = null
     ) {
         context.salatiDataStore.edit { p ->
             p[Keys.CITY_NAME] = cityName
             p[Keys.LATITUDE] = lat
             p[Keys.LONGITUDE] = lng
-            p[Keys.TIMEZONE_ID] = timeZoneId
+            p[Keys.TIMEZONE_ID] = PrayerTimeCalculator.inferTimeZoneId(cityName, lat, lng, timeZoneId)
             if (method != null) {
                 p[Keys.CALC_METHOD] = method.name
+            }
+            if (autoLocationEnabled != null) {
+                p[Keys.AUTO_LOCATION_ENABLED] = autoLocationEnabled
             }
         }
     }
@@ -301,7 +311,7 @@ class LocalPreferencesStore(private val context: Context) {
         overlayEnabled: Boolean,
         themeMode: ThemeMode
     ) {
-        val tz = PresetCities.findByName(cityName)?.timeZoneId ?: TimeZone.getDefault().id
+        val tz = PrayerTimeCalculator.inferTimeZoneId(cityName, lat, lng, TimeZone.getDefault().id)
         context.salatiDataStore.edit { p ->
             p[Keys.CITY_NAME] = cityName
             p[Keys.LATITUDE] = lat

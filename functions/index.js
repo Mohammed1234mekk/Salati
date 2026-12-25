@@ -519,4 +519,113 @@ exports.revokeAdminRole = onCall(async (request) => {
   return performAdminRevocation(owner, email, reassignToUid, reassignToName);
 });
 
+const ALLOWED_CALC_METHODS = new Set([
+  "", "EGYPT", "UMM_AL_QURA", "MWL", "ISNA", "KARACHI", "DUBAI", "KUWAIT",
+]);
+const ALLOWED_ASR_MADHABS = new Set(["", "SHAFI", "HANAFI"]);
+const ALLOWED_PRAYER_AUDIT_ACTIONS = new Set([
+  "PRAYER_SETTINGS_UPDATED",
+  "HIJRI_DATE_UPDATED",
+  "PRAYER_TIMES_RESET",
+  "PRAYER_MANUAL_REFRESH",
+]);
+const FIXED_TIME_REGEX = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
+function parseBoundedInt(raw, min, max, fallback = 0) {
+  if (raw === undefined || raw === null) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new HttpsError("invalid-argument", `Value must be an integer between ${min} and ${max}.`);
+  }
+  return n;
+}
+
+function parseOptionalFixedTime(raw) {
+  const val = String(raw || "").trim();
+  if (val === "") return "";
+  if (!FIXED_TIME_REGEX.test(val)) {
+    throw new HttpsError("invalid-argument", "Invalid fixed time format. Expected HH:mm.");
+  }
+  return val;
+}
+
+/**
+ * 9) Primary Owner-only callable to update global prayer time adjustments, Hijri date offset,
+ * default calculation method/madhab/city context, auto-update toggle, and manual refresh trigger.
+ * Writes /appConfig/prayerOverrides and appends an immutable securityAuditLogs entry atomically.
+ */
+exports.updatePrayerAndHijriSettings = onCall(async (request) => {
+  const owner = assertPrimaryOwner(request.auth);
+  const data = request.data || {};
+
+  const defaultCalculationMethod = String(data.defaultCalculationMethod || "").trim();
+  if (!ALLOWED_CALC_METHODS.has(defaultCalculationMethod)) {
+    throw new HttpsError("invalid-argument", "Invalid calculation method.");
+  }
+
+  const defaultAsrMadhab = String(data.defaultAsrMadhab || "").trim();
+  if (!ALLOWED_ASR_MADHABS.has(defaultAsrMadhab)) {
+    throw new HttpsError("invalid-argument", "Invalid Asr madhab.");
+  }
+
+  const defaultCityName = String(data.defaultCityName || "").trim().slice(0, 80);
+  const defaultCountryName = String(data.defaultCountryName || "").trim().slice(0, 80);
+  const autoUpdateEnabled = data.autoUpdateEnabled === undefined ? true : Boolean(data.autoUpdateEnabled);
+  const manualRefreshSeq = Math.max(0, parseBoundedInt(data.manualRefreshSeq, 0, 1_000_000_000, 0));
+
+  const auditActionRaw = String(data.auditAction || "PRAYER_SETTINGS_UPDATED").trim();
+  const auditAction = ALLOWED_PRAYER_AUDIT_ACTIONS.has(auditActionRaw)
+    ? auditActionRaw
+    : "PRAYER_SETTINGS_UPDATED";
+  const auditSummary = String(data.auditSummary || "تحديث إعدادات مواقيت الصلاة والتاريخ الهجري")
+    .trim()
+    .slice(0, 280);
+
+  const payload = {
+    fajrOffsetMin: parseBoundedInt(data.fajrOffsetMin, -180, 180, 0),
+    sunriseOffsetMin: parseBoundedInt(data.sunriseOffsetMin, -180, 180, 0),
+    dhuhrOffsetMin: parseBoundedInt(data.dhuhrOffsetMin, -180, 180, 0),
+    asrOffsetMin: parseBoundedInt(data.asrOffsetMin, -180, 180, 0),
+    maghribOffsetMin: parseBoundedInt(data.maghribOffsetMin, -180, 180, 0),
+    ishaOffsetMin: parseBoundedInt(data.ishaOffsetMin, -180, 180, 0),
+    fajrFixedTime: parseOptionalFixedTime(data.fajrFixedTime),
+    sunriseFixedTime: parseOptionalFixedTime(data.sunriseFixedTime),
+    dhuhrFixedTime: parseOptionalFixedTime(data.dhuhrFixedTime),
+    asrFixedTime: parseOptionalFixedTime(data.asrFixedTime),
+    maghribFixedTime: parseOptionalFixedTime(data.maghribFixedTime),
+    ishaFixedTime: parseOptionalFixedTime(data.ishaFixedTime),
+    hijriDayOffset: parseBoundedInt(data.hijriDayOffset, -30, 30, 0),
+    gregorianDayOffset: parseBoundedInt(data.gregorianDayOffset, -365, 365, 0),
+    autoUpdateEnabled,
+    defaultCityName,
+    defaultCountryName,
+    defaultCalculationMethod,
+    defaultAsrMadhab,
+    manualRefreshSeq,
+    updatedByUid: owner.uid,
+    updatedByEmail: owner.email.slice(0, 160),
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+
+  const hex = crypto.randomBytes(10).toString("hex");
+  const cfgId = `cfg_${hex}`;
+  const logRef = db().collection(AUDIT_COL).doc(`log_cfg_${hex}`);
+  const overridesRef = db().collection("appConfig").doc("prayerOverrides");
+
+  const batch = db().batch();
+  batch.set(overridesRef, payload);
+  batch.set(logRef, {
+    action: auditAction,
+    requestId: cfgId,
+    targetEmail: owner.email,
+    targetName: "إعدادات المواقيت والتاريخ",
+    actorUid: owner.uid,
+    actorEmail: owner.email,
+    actorRole: "OWNER",
+    details: auditSummary,
+    createdAt: FieldValue.serverTimestamp(),
+  });
+  await batch.commit();
+
+  return { ok: true, requestId: cfgId };
+});

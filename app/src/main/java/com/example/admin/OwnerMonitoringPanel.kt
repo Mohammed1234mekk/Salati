@@ -370,7 +370,7 @@ fun OwnerMonitoringPanel(
                 onClick = { subTab = 5 },
                 text = {
                     Text(
-                        text = "المواقيت والتاريخ",
+                        text = "مواقيت الصلاة والهجري",
                         maxLines = 1,
                         style = MaterialTheme.typography.labelMedium
                     )

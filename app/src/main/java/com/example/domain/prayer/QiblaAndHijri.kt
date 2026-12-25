@@ -38,24 +38,29 @@ object QiblaCalculator {
 }
 
 object HijriDateHelper {
-    private val arabicMonths = listOf(
+    data class HijriDateParts(
+        val year: Int,
+        val month: Int, // 1..12
+        val day: Int    // 1..30
+    )
+
+    val arabicMonthNames = listOf(
         "محرم", "صفر", "ربيع الأول", "ربيع الآخر",
         "جمادى الأولى", "جمادى الآخرة", "رجب", "شعبان",
         "رمضان", "شوال", "ذو القعدة", "ذو الحجة"
     )
 
-    private val englishMonths = listOf(
+    val englishMonthNames = listOf(
         "Muharram", "Safar", "Rabi' al-Awwal", "Rabi' al-Thani",
         "Jumada al-Ula", "Jumada al-Akhirah", "Rajab", "Sha'ban",
         "Ramadan", "Shawwal", "Dhu al-Qi'dah", "Dhu al-Hijjah"
     )
 
-    fun formatTodayArabic(
+    fun currentParts(
         nowMillis: Long = System.currentTimeMillis(),
-        lang: AppLanguage = AppLanguage.ARABIC,
         dayOffset: Int = 0,
         timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()
-    ): String {
+    ): HijriDateParts {
         val cal = Calendar.getInstance(timeZone).apply {
             timeInMillis = nowMillis
             if (dayOffset != 0) add(Calendar.DAY_OF_YEAR, dayOffset)
@@ -63,16 +68,48 @@ object HijriDateHelper {
         val y = cal.get(Calendar.YEAR)
         val m = cal.get(Calendar.MONTH) + 1
         val d = cal.get(Calendar.DAY_OF_MONTH)
-
         val jd = gregorianToJd(y, m, d)
         val (hy, hm, hd) = jdToHijri(jd)
-        return if (lang == AppLanguage.ENGLISH) {
-            val monthName = englishMonths.getOrElse(hm - 1) { "Muharram" }
-            "$hd $monthName $hy AH"
+        return HijriDateParts(hy, hm, hd)
+    }
+
+    fun formatParts(parts: HijriDateParts, lang: AppLanguage = AppLanguage.ARABIC): String =
+        if (lang == AppLanguage.ENGLISH) {
+            val monthName = englishMonthNames.getOrElse(parts.month - 1) { "Muharram" }
+            "${parts.day} $monthName ${parts.year} AH"
         } else {
-            val monthName = arabicMonths.getOrElse(hm - 1) { "محرم" }
-            "$hd $monthName $hy هـ"
+            val monthName = arabicMonthNames.getOrElse(parts.month - 1) { "محرم" }
+            "${parts.day} $monthName ${parts.year} هـ"
         }
+
+    fun formatTodayArabic(
+        nowMillis: Long = System.currentTimeMillis(),
+        lang: AppLanguage = AppLanguage.ARABIC,
+        dayOffset: Int = 0,
+        timeZone: java.util.TimeZone = java.util.TimeZone.getDefault()
+    ): String = formatParts(currentParts(nowMillis, dayOffset, timeZone), lang)
+
+    fun offsetDaysForTargetHijri(
+        targetYear: Int,
+        targetMonth: Int,
+        targetDay: Int,
+        nowMillis: Long = System.currentTimeMillis(),
+        timeZone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+        minOffset: Int = -30,
+        maxOffset: Int = 30
+    ): Int {
+        val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMillis }
+        val baseJd = gregorianToJd(
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        )
+        val targetJd = hijriToJd(
+            year = targetYear.coerceIn(1300, 1600),
+            month = targetMonth.coerceIn(1, 12),
+            day = targetDay.coerceIn(1, 30)
+        )
+        return (targetJd - baseJd).coerceIn(minOffset, maxOffset)
     }
 
     private fun gregorianToJd(year: Int, month: Int, day: Int): Int {
@@ -87,6 +124,16 @@ object HijriDateHelper {
         return floor(365.25 * (y + 4716)).toInt() +
             floor(30.6001 * (m + 1)).toInt() +
             day + b - 1524
+    }
+
+    private fun hijriToJd(year: Int, month: Int, day: Int): Int {
+        return floor((11 * year + 3) / 30.0).toInt() +
+            354 * year +
+            30 * month -
+            floor((month - 1) / 2.0).toInt() +
+            day +
+            1948440 -
+            385
     }
 
     private fun jdToHijri(jd: Int): Triple<Int, Int, Int> {

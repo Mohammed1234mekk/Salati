@@ -244,6 +244,13 @@ fun PrayersScreen(
                                 color = SuccessJade
                             )
                         }
+                        if (schedule.hasOwnerPrayerAdjustments) {
+                            Text(
+                                text = tr("توجد تعديلات يدوية على المواقيت من الإدارة", "Manual admin prayer time adjustments active"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = WarmGoldGlow
+                            )
+                        }
                     }
 
                     Row(

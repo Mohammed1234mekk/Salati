@@ -189,6 +189,13 @@ service cloud.firestore {
         isOptionalFixedTime(data.ishaFixedTime) &&
         data.hijriDayOffset is int && data.hijriDayOffset >= -30 && data.hijriDayOffset <= 30 &&
         data.gregorianDayOffset is int && data.gregorianDayOffset >= -365 && data.gregorianDayOffset <= 365 &&
+        (!('autoUpdateEnabled' in data) || data.autoUpdateEnabled is bool) &&
+        (!('defaultCityName' in data) || (data.defaultCityName is string && data.defaultCityName.size() <= 80)) &&
+        (!('defaultCountryName' in data) || (data.defaultCountryName is string && data.defaultCountryName.size() <= 80)) &&
+        (!('defaultCalculationMethod' in data) || (data.defaultCalculationMethod is string && data.defaultCalculationMethod in ['', 'EGYPT', 'UMM_AL_QURA', 'MWL', 'ISNA', 'KARACHI', 'DUBAI', 'KUWAIT'])) &&
+        (!('defaultAsrMadhab' in data) || (data.defaultAsrMadhab is string && data.defaultAsrMadhab in ['', 'SHAFI', 'HANAFI'])) &&
+        (!('manualRefreshSeq' in data) || (data.manualRefreshSeq is int && data.manualRefreshSeq >= 0)) &&
+        (!('updatedByEmail' in data) || (data.updatedByEmail is string && data.updatedByEmail.size() <= 160)) &&
         data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -696,7 +703,10 @@ service cloud.firestore {
           'asrOffsetMin', 'maghribOffsetMin', 'ishaOffsetMin',
           'fajrFixedTime', 'sunriseFixedTime', 'dhuhrFixedTime',
           'asrFixedTime', 'maghribFixedTime', 'ishaFixedTime',
-          'hijriDayOffset', 'gregorianDayOffset', 'updatedByUid', 'updatedAt'
+          'hijriDayOffset', 'gregorianDayOffset',
+          'autoUpdateEnabled', 'defaultCityName', 'defaultCountryName',
+          'defaultCalculationMethod', 'defaultAsrMadhab', 'manualRefreshSeq',
+          'updatedByUid', 'updatedByEmail', 'updatedAt'
         ]) &&
         isValidPrayerOverrides(incoming())
       );
@@ -823,16 +833,23 @@ service cloud.firestore {
       return requestId is string && requestId.matches('^rev_[a-f0-9]{16,32}$');
     }
 
+    function isValidPrayerCfgLogId(requestId) {
+      return requestId is string && requestId.matches('^cfg_[a-f0-9]{16,32}$');
+    }
+
     function isValidSecurityAuditLog(data) {
       return data.action is string &&
         data.action in [
           'RESET_REQUESTED', 'RESET_APPROVED', 'RESET_REJECTED',
           'RESET_EXPIRED', 'RESET_LINK_SENT',
-          'ADMIN_REVOKED', 'ADMIN_SUSPENDED'
+          'ADMIN_REVOKED', 'ADMIN_SUSPENDED',
+          'PRAYER_SETTINGS_UPDATED', 'HIJRI_DATE_UPDATED',
+          'PRAYER_TIMES_RESET', 'PRAYER_MANUAL_REFRESH'
         ] &&
         data.requestId is string && (
           isValidResetRequestId(data.requestId) ||
-          (data.action in ['ADMIN_REVOKED', 'ADMIN_SUSPENDED'] && isValidAdminRevokeLogId(data.requestId))
+          (data.action in ['ADMIN_REVOKED', 'ADMIN_SUSPENDED'] && isValidAdminRevokeLogId(data.requestId)) ||
+          (data.action in ['PRAYER_SETTINGS_UPDATED', 'HIJRI_DATE_UPDATED', 'PRAYER_TIMES_RESET', 'PRAYER_MANUAL_REFRESH'] && isValidPrayerCfgLogId(data.requestId))
         ) &&
         data.targetEmail is string && isValidEmailKey(data.targetEmail) &&
         data.targetName is string && data.targetName.size() <= 80 &&

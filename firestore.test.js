@@ -1421,3 +1421,80 @@ test("Forum posts support LINK, IMAGE, and VIDEO Firebase Storage fields while r
     })
   );
 });
+
+test("Extended prayerOverrides fields and prayer/Hijri audit logs stay strictly Owner-only and validated", async () => {
+  const now = new Date(Date.now() - 2000);
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const coAdminDb = testEnv.authenticatedContext("co_admin_prayer", {
+    email: "co.prayer@gmail.com",
+    email_verified: true,
+    admin: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+
+  const fullDoc = (uid, overrides = {}) => ({
+    fajrOffsetMin: -5,
+    sunriseOffsetMin: 0,
+    dhuhrOffsetMin: 0,
+    asrOffsetMin: 0,
+    maghribOffsetMin: 2,
+    ishaOffsetMin: 0,
+    fajrFixedTime: "",
+    sunriseFixedTime: "",
+    dhuhrFixedTime: "",
+    asrFixedTime: "",
+    maghribFixedTime: "",
+    ishaFixedTime: "",
+    hijriDayOffset: -1,
+    gregorianDayOffset: 0,
+    autoUpdateEnabled: true,
+    defaultCityName: "القاهرة",
+    defaultCountryName: "مصر",
+    defaultCalculationMethod: "EGYPT",
+    defaultAsrMadhab: "SHAFI",
+    manualRefreshSeq: 3,
+    updatedByUid: uid,
+    updatedByEmail: ADMIN_EMAIL,
+    updatedAt: now,
+    ...overrides,
+  });
+
+  // Owner succeeds with all new optional fields
+  await assertSucceeds(ownerDb.collection("appConfig").doc("prayerOverrides").set(fullDoc(ADMIN_UID)));
+
+  // Reject invalid calculation method, Asr madhab, negative refresh seq, and oversized city name
+  await assertFails(ownerDb.collection("appConfig").doc("prayerOverrides").set(fullDoc(ADMIN_UID, { defaultCalculationMethod: "UNKNOWN" })));
+  await assertFails(ownerDb.collection("appConfig").doc("prayerOverrides").set(fullDoc(ADMIN_UID, { defaultAsrMadhab: "MALIKI_INVALID" })));
+  await assertFails(ownerDb.collection("appConfig").doc("prayerOverrides").set(fullDoc(ADMIN_UID, { manualRefreshSeq: -1 })));
+  await assertFails(ownerDb.collection("appConfig").doc("prayerOverrides").set(fullDoc(ADMIN_UID, { defaultCityName: "س".repeat(85) })));
+
+  // Regular admin and user denied
+  await assertFails(coAdminDb.collection("appConfig").doc("prayerOverrides").set(fullDoc("co_admin_prayer")));
+  await assertFails(aliceDb.collection("appConfig").doc("prayerOverrides").set(fullDoc(ALICE_UID)));
+
+  const cfgLog = (actorUid, action, requestId = "cfg_0123456789abcdef0123") => ({
+    action,
+    requestId,
+    targetEmail: ADMIN_EMAIL,
+    targetName: "إعدادات المواقيت والتاريخ",
+    actorUid,
+    actorEmail: ADMIN_EMAIL,
+    actorRole: "OWNER",
+    details: "تقديم الفجر -5 دقائق وتأخير التاريخ الهجري يوماً",
+    createdAt: now,
+  });
+
+  // Non-owner cannot write prayer/Hijri audit log entries
+  await assertFails(coAdminDb.collection("securityAuditLogs").doc("log_cfg_bad_1").set(cfgLog("co_admin_prayer", "PRAYER_SETTINGS_UPDATED")));
+  await assertFails(aliceDb.collection("securityAuditLogs").doc("log_cfg_bad_2").set(cfgLog(ALICE_UID, "HIJRI_DATE_UPDATED")));
+
+  // Bad requestId rejected even for Owner
+  await assertFails(ownerDb.collection("securityAuditLogs").doc("log_cfg_bad_id").set(cfgLog(ADMIN_UID, "PRAYER_SETTINGS_UPDATED", "wrong_123")));
+
+  // Owner succeeds for all 4 prayer/Hijri audit actions
+  await assertSucceeds(ownerDb.collection("securityAuditLogs").doc("log_cfg_ok_1").set(cfgLog(ADMIN_UID, "PRAYER_SETTINGS_UPDATED")));
+  await assertSucceeds(ownerDb.collection("securityAuditLogs").doc("log_cfg_ok_2").set(cfgLog(ADMIN_UID, "HIJRI_DATE_UPDATED")));
+  await assertSucceeds(ownerDb.collection("securityAuditLogs").doc("log_cfg_ok_3").set(cfgLog(ADMIN_UID, "PRAYER_TIMES_RESET")));
+  await assertSucceeds(ownerDb.collection("securityAuditLogs").doc("log_cfg_ok_4").set(cfgLog(ADMIN_UID, "PRAYER_MANUAL_REFRESH")));
+});
+

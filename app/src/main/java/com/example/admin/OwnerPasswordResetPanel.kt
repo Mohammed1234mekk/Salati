@@ -643,6 +643,10 @@ private fun SecurityAuditLogRow(
         "RESET_EXPIRED" -> "انتهاء الصلاحية" to MaterialTheme.colorScheme.onSurfaceVariant
         "ADMIN_REVOKED" -> "إلغاء أدمن" to MaterialTheme.colorScheme.error
         "ADMIN_SUSPENDED" -> "إيقاف أدمن" to WarmGoldGlow
+        "PRAYER_SETTINGS_UPDATED" -> "تعديل مواقيت" to VerifiedBlue
+        "HIJRI_DATE_UPDATED" -> "تعديل الهجري" to WarmGoldGlow
+        "PRAYER_TIMES_RESET" -> "إعادة تلقائية" to SuccessJade
+        "PRAYER_MANUAL_REFRESH" -> "تحديث يدوي" to VerifiedBlue
         else -> log.action to MaterialTheme.colorScheme.onSurfaceVariant
     }
 

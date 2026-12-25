@@ -37,10 +37,57 @@ object PrayerTimeCalculator {
         val times: Map<PrayerType, Long>
     )
 
-    fun resolveTimeZone(prefs: UserPreferences): TimeZone {
-        val id = prefs.timeZoneId.ifBlank {
-            PresetCities.findByName(prefs.cityName)?.timeZoneId ?: TimeZone.getDefault().id
+    fun inferTimeZoneId(
+        cityName: String,
+        latitude: Double,
+        longitude: Double,
+        fallbackTzId: String = TimeZone.getDefault().id
+    ): String {
+        val presetMatch = PresetCities.findByName(cityName)
+        if (presetMatch != null) return presetMatch.timeZoneId
+
+        val cleanFallback = fallbackTzId.ifBlank { TimeZone.getDefault().id }
+        val fallbackTz = TimeZone.getTimeZone(cleanFallback)
+        val solarOffsetHours = longitude / 15.0
+        val fallbackStdOffsetHours = fallbackTz.rawOffset / 3_600_000.0
+        if (abs(fallbackStdOffsetHours - solarOffsetHours) <= 1.75) {
+            return fallbackTz.id
         }
+
+        // Fallback timezone disagrees strongly with coordinates (e.g. emulator UTC/PST paired with Cairo).
+        // Match the nearest preset city within ~800 km to keep accurate DST-aware IANA rules.
+        val nearest = PresetCities.all.minByOrNull { city ->
+            approxDistanceKm(latitude, longitude, city.latitude, city.longitude)
+        }
+        if (nearest != null && approxDistanceKm(latitude, longitude, nearest.latitude, nearest.longitude) <= 800.0) {
+            return nearest.timeZoneId
+        }
+
+        val roundedOffset = solarOffsetHours.roundToInt().coerceIn(-12, 14)
+        // POSIX Etc/GMT signs are inverted: UTC+2 is "Etc/GMT-2".
+        return when {
+            roundedOffset > 0 -> "Etc/GMT-$roundedOffset"
+            roundedOffset < 0 -> "Etc/GMT+${-roundedOffset}"
+            else -> "UTC"
+        }
+    }
+
+    private fun approxDistanceKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = sin(dLat / 2.0) * sin(dLat / 2.0) +
+            cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
+            sin(dLon / 2.0) * sin(dLon / 2.0)
+        return 6371.0 * 2.0 * asin(kotlin.math.sqrt(a.coerceIn(0.0, 1.0)))
+    }
+
+    fun resolveTimeZone(prefs: UserPreferences): TimeZone {
+        val id = inferTimeZoneId(
+            cityName = prefs.cityName,
+            latitude = prefs.latitude,
+            longitude = prefs.longitude,
+            fallbackTzId = prefs.timeZoneId
+        )
         return TimeZone.getTimeZone(id)
     }
 
@@ -56,6 +103,8 @@ object PrayerTimeCalculator {
         offsets: Map<PrayerType, Int> = emptyMap(),
         ownerOverrides: PrayerOverridesDoc = PrayerOverridesDoc()
     ): DayPrayerTimes {
+        val effectiveMethod = ownerOverrides.effectiveCalculationMethod(method)
+        val effectiveMadhab = ownerOverrides.effectiveAsrMadhab(madhab)
         val julianDate = toJulianDate(year, month, day) - longitude / (15.0 * 24.0)
 
         // Compute UTC offset hours specifically for this date (handles DST cleanly, e.g. Egypt summer time)
@@ -80,17 +129,17 @@ object PrayerTimeCalculator {
         var sunset = 18.0
         var isha = 19.0
 
-        // Two-pass solar iteration for sub-minute accuracy
-        repeat(2) {
-            fajr = computeSunAngleTime(julianDate, method.fajrAngle, tFajr, latitude, true)
+        // Three-pass solar iteration for sub-second astronomical convergence
+        repeat(3) {
+            fajr = computeSunAngleTime(julianDate, effectiveMethod.fajrAngle, tFajr, latitude, true)
             sunrise = computeSunAngleTime(julianDate, 0.833, tSunrise, latitude, true)
             dhuhr = computeMidDay(julianDate, tDhuhr)
-            asr = computeAsrTime(julianDate, madhab.shadowFactor, tAsr, latitude)
+            asr = computeAsrTime(julianDate, effectiveMadhab.shadowFactor, tAsr, latitude)
             sunset = computeSunAngleTime(julianDate, 0.833, tSunset, latitude, false)
-            isha = if (method.ishaIsIntervalMinutes) {
-                sunset + method.ishaIntervalMinutes / 60.0
+            isha = if (effectiveMethod.ishaIsIntervalMinutes) {
+                sunset + effectiveMethod.ishaIntervalMinutes / 60.0
             } else {
-                computeSunAngleTime(julianDate, method.ishaAngle, tIsha, latitude, false)
+                computeSunAngleTime(julianDate, effectiveMethod.ishaAngle, tIsha, latitude, false)
             }
 
             tFajr = fajr / 24.0
@@ -103,22 +152,16 @@ object PrayerTimeCalculator {
 
         val shift = tzHours - longitude / 15.0
 
-        // Convert to local clock hours in city's TimeZone
+        // Convert to local clock hours in city's TimeZone (exact solar calculation, zero artificial drift)
         var localFajr = fixHour(fajr + shift)
         var localSunrise = fixHour(sunrise + shift)
-        var localDhuhr = fixHour(dhuhr + shift) + (1.0 / 60.0) // +1 min zenith safety margin
+        var localDhuhr = fixHour(dhuhr + shift)
         var localAsr = fixHour(asr + shift)
         var localMaghrib = fixHour(sunset + shift)
-        var localIsha = if (method.ishaIsIntervalMinutes) {
-            fixHour(localMaghrib + method.ishaIntervalMinutes / 60.0)
+        var localIsha = if (effectiveMethod.ishaIsIntervalMinutes) {
+            fixHour(localMaghrib + effectiveMethod.ishaIntervalMinutes / 60.0)
         } else {
             fixHour(isha + shift)
-        }
-
-        // Apply official subtle adjustments per calculation authority
-        if (method == CalculationMethod.EGYPT) {
-            // Egyptian General Authority of Survey uses small positive rounding on Maghrib/Dhuhr
-            localMaghrib += 1.0 / 60.0
         }
 
         // Apply user per-prayer fine-tuning offsets + Owner global offsets (minutes)
@@ -361,10 +404,14 @@ object PrayerTimeCalculator {
 
     private fun hoursToMillis(year: Int, month: Int, day: Int, hours: Double, tz: TimeZone): Long {
         val totalMinutes = (hours * 60.0).roundToInt()
+        val dayCarry = floor(totalMinutes / 1440.0).toInt()
+        val minuteOfDay = ((totalMinutes % 1440) + 1440) % 1440
+        val hour24 = minuteOfDay / 60
+        val minute = minuteOfDay % 60
         val cal = Calendar.getInstance(tz).apply {
-            set(year, month - 1, day, 0, 0, 0)
+            set(year, month - 1, day, hour24, minute, 0)
             set(Calendar.MILLISECOND, 0)
-            add(Calendar.MINUTE, totalMinutes)
+            if (dayCarry != 0) add(Calendar.DAY_OF_YEAR, dayCarry)
         }
         return cal.timeInMillis
     }

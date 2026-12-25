@@ -58,10 +58,12 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.coroutines.resume
 
 data class PrayerScheduleUi(
     val items: List<PrayerTimeItem> = emptyList(),
@@ -70,7 +72,8 @@ data class PrayerScheduleUi(
     val progressToNext: Float = 0f,
     val hijriDate: String = "",
     val gregorianDate: String = "",
-    val cityLocalClock: String = ""
+    val cityLocalClock: String = "",
+    val hasOwnerPrayerAdjustments: Boolean = false
 )
 
 class SalatiViewModel @JvmOverloads constructor(
@@ -216,7 +219,9 @@ class SalatiViewModel @JvmOverloads constructor(
                         _todayLog.value = DailyPrayerLog(dateKey = todayKey)
                     }
                     AlarmScheduler.scheduleAllUpcoming(appContext, prefs, _ownerOverrides.value)
-                    refreshRemoteOverridesSilently()
+                    if (_ownerOverrides.value.autoUpdateEnabled) {
+                        refreshRemoteOverridesSilently()
+                    }
                     _dhikrCounts.value = emptyMap()
                     val rolled = _sebhaState.value.copy(totalTodayCount = 0, roundsCompleted = 0)
                     _sebhaState.value = rolled
@@ -247,6 +252,7 @@ class SalatiViewModel @JvmOverloads constructor(
      */
     fun onAppResumed() {
         val prefs = _preferences.value
+        val overrides = _ownerOverrides.value
         val cityTz = PrayerTimeCalculator.resolveTimeZone(prefs)
         val todayKey = PrayerTimeCalculator.todayDateKey(System.currentTimeMillis(), cityTz)
         val dayChanged = lastObservedDateKey.isNotEmpty() && lastObservedDateKey != todayKey
@@ -255,12 +261,12 @@ class SalatiViewModel @JvmOverloads constructor(
         }
         lastObservedDateKey = todayKey
         refreshSchedule(prefs, _todayLog.value)
-        AlarmScheduler.scheduleAllUpcoming(appContext, prefs, _ownerOverrides.value)
-        if (dayChanged) {
+        AlarmScheduler.scheduleAllUpcoming(appContext, prefs, overrides)
+        if (dayChanged && overrides.autoUpdateEnabled) {
             refreshRemoteOverridesSilently()
         }
 
-        if (!prefs.autoLocationEnabled) return
+        if (!overrides.autoUpdateEnabled || !prefs.autoLocationEnabled) return
         val now = System.currentTimeMillis()
         if (now - lastAutoLocationMillis < AUTO_LOCATION_INTERVAL_MS) return
 
@@ -424,18 +430,21 @@ class SalatiViewModel @JvmOverloads constructor(
                 english = isEn,
                 dayOffset = overrides.gregorianDayOffset
             ),
-            cityLocalClock = PrayerTimeCalculator.formatTimeArabic(now, cityTz, english = isEn)
+            cityLocalClock = PrayerTimeCalculator.formatTimeArabic(now, cityTz, english = isEn),
+            hasOwnerPrayerAdjustments = overrides.hasPrayerAdjustments()
         )
     }
 
     fun selectCity(city: CityPreset) {
         viewModelScope.launch {
+            // Lock out silent auto-GPS overwrite after the user explicitly chooses a city.
             localStore.updateLocation(
                 cityName = city.name,
                 lat = city.latitude,
                 lng = city.longitude,
                 timeZoneId = city.timeZoneId,
-                method = city.defaultMethod
+                method = city.defaultMethod,
+                autoLocationEnabled = false
             )
             pushPrefsToCloudIfSignedIn()
             val lang = _preferences.value.appLanguage
@@ -460,10 +469,17 @@ class SalatiViewModel @JvmOverloads constructor(
 
                 if (location != null) {
                     val (cityName, countryCode) = resolvePlace(location.latitude, location.longitude)
+                    val resolvedCity = cityName ?: "موقعي الحالي"
                     val inferredMethod = inferMethodForCountry(countryCode)
-                    val tzId = TimeZone.getDefault().id
+                        ?: inferMethodForCoordinates(location.latitude, location.longitude)
+                    val tzId = PrayerTimeCalculator.inferTimeZoneId(
+                        cityName = resolvedCity,
+                        latitude = location.latitude,
+                        longitude = location.longitude,
+                        fallbackTzId = TimeZone.getDefault().id
+                    )
                     localStore.updateLocation(
-                        cityName = cityName ?: "موقعي الحالي",
+                        cityName = resolvedCity,
                         lat = location.latitude,
                         lng = location.longitude,
                         timeZoneId = tzId,
@@ -502,19 +518,45 @@ class SalatiViewModel @JvmOverloads constructor(
             else -> CalculationMethod.MWL
         }
 
+    private fun inferMethodForCoordinates(lat: Double, lng: Double): CalculationMethod? = when {
+        lat in 22.0..31.8 && lng in 24.5..37.0 -> CalculationMethod.EGYPT
+        lat in 16.0..32.5 && lng in 34.5..52.0 -> CalculationMethod.UMM_AL_QURA
+        lat in 22.5..26.5 && lng in 51.5..56.5 -> CalculationMethod.DUBAI
+        lat in 28.5..30.2 && lng in 46.5..48.6 -> CalculationMethod.KUWAIT
+        lat in 24.0..72.0 && lng in -170.0..-52.0 -> CalculationMethod.ISNA
+        else -> null
+    }
+
     private suspend fun resolvePlace(lat: Double, lng: Double): Pair<String?, String?> =
         withContext(Dispatchers.IO) {
             try {
                 val geocoder = Geocoder(appContext, Locale("ar"))
-                @Suppress("DEPRECATION")
-                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    suspendCancellableCoroutine { cont ->
+                        geocoder.getFromLocation(
+                            lat,
+                            lng,
+                            1,
+                            object : Geocoder.GeocodeListener {
+                                override fun onGeocode(addresses: MutableList<android.location.Address>) {
+                                    val addr = addresses.firstOrNull()
+                                    val city = addr?.locality ?: addr?.subAdminArea ?: addr?.adminArea
+                                    if (cont.isActive) cont.resume(city to addr?.countryCode)
+                                }
+
+                                override fun onError(errorMessage: String?) {
+                                    if (cont.isActive) cont.resume(null to null)
+                                }
+                            }
+                        )
+                    }
                 } else {
-                    geocoder.getFromLocation(lat, lng, 1)
+                    @Suppress("DEPRECATION")
+                    val list = geocoder.getFromLocation(lat, lng, 1)
+                    val addr = list?.firstOrNull()
+                    val city = addr?.locality ?: addr?.subAdminArea ?: addr?.adminArea
+                    city to addr?.countryCode
                 }
-                val addr = list?.firstOrNull()
-                val city = addr?.locality ?: addr?.subAdminArea ?: addr?.adminArea
-                city to addr?.countryCode
             } catch (_: Exception) {
                 null to null
             }
