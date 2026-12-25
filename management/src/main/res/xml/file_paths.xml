@@ -3,4 +3,7 @@
     <cache-path
         name="forum_camera"
         path="forum_camera/" />
+    <files-path
+        name="forum_media"
+        path="forum_media/" />
 </paths>

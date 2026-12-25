@@ -136,7 +136,7 @@ service cloud.firestore {
       return data.authorId is string && data.authorId == request.auth.uid &&
         data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
         data.text is string && data.text.size() <= 2000 &&
-        data.mediaKind is string && data.mediaKind in ['NONE', 'IMAGE', 'VIDEO', 'LINK'] &&
+        data.mediaKind is string && data.mediaKind in ['NONE', 'IMAGE', 'VIDEO', 'LINK', 'FILE'] &&
         (!('mediaPreviewBase64' in data) || (data.mediaPreviewBase64 is string && data.mediaPreviewBase64.size() <= 260000)) &&
         (!('mediaFileName' in data) || (data.mediaFileName is string && data.mediaFileName.size() <= 120)) &&
         (!('videoUrl' in data) || isValidHttpsUrl(data.videoUrl, 500)) &&
@@ -146,12 +146,17 @@ service cloud.firestore {
         (!('videoDurationMs' in data) || (data.videoDurationMs is int && data.videoDurationMs >= 0 && data.videoDurationMs <= 86400000)) &&
         (!('linkUrl' in data) || isValidHttpsUrl(data.linkUrl, 500)) &&
         (!('linkTitle' in data) || (data.linkTitle is string && data.linkTitle.size() <= 120)) &&
+        (!('fileUrl' in data) || isValidHttpsUrl(data.fileUrl, 1000)) &&
+        (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 120)) &&
+        (!('fileMimeType' in data) || (data.fileMimeType is string && data.fileMimeType.size() <= 100)) &&
+        (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 26214400)) &&
         (
           data.text.size() > 0 ||
           data.mediaKind != 'NONE' ||
           ('videoUrl' in data && data.videoUrl.size() > 0) ||
           ('mediaUrl' in data && data.mediaUrl.size() > 0) ||
-          ('linkUrl' in data && data.linkUrl.size() > 0)
+          ('linkUrl' in data && data.linkUrl.size() > 0) ||
+          ('fileUrl' in data && data.fileUrl.size() > 0)
         ) &&
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
@@ -467,7 +472,7 @@ service cloud.firestore {
           );
 
         allow update: if false;
-        allow delete: if false;
+        allow delete: if isAdmin() && isValidId(threadId) && isValidId(messageId);
       }
     }
 
@@ -662,7 +667,9 @@ service cloud.firestore {
           'authorId', 'authorName', 'text', 'mediaKind',
           'mediaPreviewBase64', 'mediaFileName', 'videoUrl',
           'mediaUrl', 'mediaStoragePath', 'thumbnailUrl',
-          'videoDurationMs', 'linkUrl', 'linkTitle', 'createdAt'
+          'videoDurationMs', 'linkUrl', 'linkTitle',
+          'fileUrl', 'fileName', 'fileMimeType', 'fileSizeBytes',
+          'createdAt'
         ]) &&
         isValidForumPost(incoming());
 

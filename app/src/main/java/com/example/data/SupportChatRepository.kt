@@ -499,6 +499,48 @@ class SupportChatRepository(
         }
     }
 
+    suspend fun deleteConversation(threadId: String): Result<Unit> {
+        val cleanId = threadId.trim()
+        val path = "supportThreads/$cleanId"
+        return try {
+            requireUserId()
+            require(cleanId.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$"))) { "معرّف المحادثة غير صالح" }
+            val threadRef = db.collection("supportThreads").document(cleanId)
+            val messagesSnap = threadRef.collection("messages").get().await()
+            for (chunk in messagesSnap.documents.chunked(400)) {
+                val batch = db.batch()
+                for (doc in chunk) {
+                    batch.delete(doc.reference)
+                }
+                batch.commit().await()
+            }
+            threadRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteConversations(threadIds: Collection<String>): Result<Int> {
+        val uniqueIds = threadIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return try {
+            requireUserId()
+            var deletedCount = 0
+            for (id in uniqueIds) {
+                deleteConversation(id).getOrThrow()
+                deletedCount++
+            }
+            Result.success(deletedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     /**
      * Authoritative server-side verification for the standalone Admin app:
      * 1) Reloads the Firebase user profile from the server.

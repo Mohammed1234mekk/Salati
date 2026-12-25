@@ -341,7 +341,7 @@
         },
         "mediaKind": {
           "type": "string",
-          "enum": ["NONE", "IMAGE", "VIDEO"],
+          "enum": ["NONE", "IMAGE", "VIDEO", "LINK", "FILE"],
           "description": "Attached media type."
         },
         "mediaPreviewBase64": {
@@ -350,11 +350,27 @@
         },
         "mediaFileName": {
           "type": "string",
-          "description": "Optional video/image filename."
+          "description": "Optional video/image/file local filename."
         },
         "videoUrl": {
           "type": "string",
           "description": "Optional HTTPS link to a video."
+        },
+        "fileUrl": {
+          "type": "string",
+          "description": "Optional HTTPS download URL for an attached file stored under forum/files/."
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Optional display filename for the attached file."
+        },
+        "fileMimeType": {
+          "type": "string",
+          "description": "Optional MIME type for the attached file."
+        },
+        "fileSizeBytes": {
+          "type": "integer",
+          "description": "Optional size in bytes of the attached file (max 25 MB)."
         },
         "createdAt": {
           "type": "string",

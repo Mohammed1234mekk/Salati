@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Backspace
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Forum
@@ -61,6 +62,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -1057,6 +1059,9 @@ private fun AdminInboxMainScreen(
     var showAdminsDialog by remember { mutableStateOf(false) }
     var showEndConversationDialog by remember { mutableStateOf(false) }
     var isEndingConversation by remember { mutableStateOf(false) }
+    var threadToDelete by remember { mutableStateOf<SupportThreadDoc?>(null) }
+    var bulkDeleteMode by remember { mutableStateOf<String?>(null) }
+    var isDeletingConversation by remember { mutableStateOf(false) }
     var previewBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
     val listState = rememberLazyListState()
@@ -1084,8 +1089,13 @@ private fun AdminInboxMainScreen(
                 knownUnreadKey = unreadKeys
                 threads = list
                 activeThread?.let { cur ->
-                    list.firstOrNull { it.id == cur.id }?.let { updated ->
+                    val updated = list.firstOrNull { it.id == cur.id }
+                    if (updated != null) {
                         activeThread = updated
+                    } else {
+                        activeThread = null
+                        messages = emptyList()
+                        replyText = ""
                     }
                 }
                 errorMsg = null
@@ -1303,16 +1313,29 @@ private fun AdminInboxMainScreen(
                     }
                 },
                 actions = {
-                    if (activeThread != null && !activeThread!!.isClosed()) {
-                        TextButton(
-                            onClick = { showEndConversationDialog = true },
-                            enabled = !isEndingConversation,
-                            modifier = Modifier.testTag("admin_end_conversation_button")
+                    if (activeThread != null) {
+                        if (!activeThread!!.isClosed()) {
+                            TextButton(
+                                onClick = { showEndConversationDialog = true },
+                                enabled = !isEndingConversation && !isDeletingConversation,
+                                modifier = Modifier.testTag("admin_end_conversation_button")
+                            ) {
+                                Text(
+                                    text = "إنهاء",
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { threadToDelete = activeThread },
+                            enabled = !isDeletingConversation,
+                            modifier = Modifier.testTag("admin_delete_active_conversation_button")
                         ) {
-                            Text(
-                                text = "إنهاء",
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.Bold
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "حذف المحادثة",
+                                tint = MaterialTheme.colorScheme.error
                             )
                         }
                     }
@@ -1802,6 +1825,59 @@ private fun AdminInboxMainScreen(
                             )
                         }
                     }
+                    item(key = "conversations_bulk_actions") {
+                        val closedCount = threads.count { it.isClosed() }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${threads.size} محادثة",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                if (closedCount > 0) {
+                                    TextButton(
+                                        onClick = { bulkDeleteMode = "CLOSED" },
+                                        enabled = !isDeletingConversation,
+                                        modifier = Modifier.testTag("admin_delete_closed_threads_button")
+                                    ) {
+                                        Text(
+                                            text = "حذف المغلقة ($closedCount)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { bulkDeleteMode = "ALL" },
+                                    enabled = !isDeletingConversation,
+                                    modifier = Modifier.testTag("admin_delete_all_threads_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "حذف الكل",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
                     items(threads, key = { it.id }) { thread ->
                         val displayName = formatThreadDisplayName(thread)
                         val isClosed = thread.isClosed()
@@ -1972,6 +2048,18 @@ private fun AdminInboxMainScreen(
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                     }
+                                }
+                                IconButton(
+                                    onClick = { threadToDelete = thread },
+                                    enabled = !isDeletingConversation,
+                                    modifier = Modifier.testTag("admin_delete_thread_${thread.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "إلغاء وحذف المحادثة",
+                                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
                             }
                         }
@@ -2281,6 +2369,150 @@ private fun AdminInboxMainScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showEndConversationDialog = false }) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
+
+    threadToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingConversation) threadToDelete = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("حذف المحادثة نهائياً؟", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("هل أنت متأكد من إلغاء وحذف المحادثة مع ${formatThreadDisplayName(target)} وجميع رسائلها؟ لا يمكن التراجع عن هذا الإجراء.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isDeletingConversation = true
+                        scope.launch {
+                            repository.deleteConversation(target.id)
+                                .onSuccess {
+                                    if (activeThread?.id == target.id) {
+                                        activeThread = null
+                                        messages = emptyList()
+                                        replyText = ""
+                                    }
+                                    if (liveIncomingThread?.id == target.id) {
+                                        liveIncomingThread = null
+                                    }
+                                    threadToDelete = null
+                                    Toast.makeText(context, "تم حذف المحادثة بنجاح", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure {
+                                    errorMsg = it.localizedMessage ?: "تعذّر حذف المحادثة"
+                                    Toast.makeText(context, "تعذّر حذف المحادثة: ${it.localizedMessage ?: ""}", Toast.LENGTH_LONG).show()
+                                    threadToDelete = null
+                                }
+                            isDeletingConversation = false
+                        }
+                    },
+                    enabled = !isDeletingConversation,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_conversation_button")
+                ) {
+                    if (isDeletingConversation) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onError
+                        )
+                    } else {
+                        Text("حذف نهائياً")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { threadToDelete = null },
+                    enabled = !isDeletingConversation
+                ) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
+
+    bulkDeleteMode?.let { mode ->
+        val targets = if (mode == "CLOSED") threads.filter { it.isClosed() } else threads
+        val titleText = if (mode == "CLOSED") "حذف المحادثات المغلقة؟" else "حذف جميع المحادثات؟"
+        val bodyText = if (mode == "CLOSED") {
+            "سيتم حذف ${targets.size} محادثة مغلقة مع جميع رسائلها نهائياً. لا يمكن التراجع عن هذا الإجراء."
+        } else {
+            "سيتم حذف جميع المحادثات (${targets.size}) مع جميع رسائلها نهائياً من قاعدة البيانات. لا يمكن التراجع عن هذا الإجراء."
+        }
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingConversation) bulkDeleteMode = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text(titleText, fontWeight = FontWeight.Bold) },
+            text = { Text(bodyText) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val ids = targets.map { it.id }
+                        isDeletingConversation = true
+                        scope.launch {
+                            repository.deleteConversations(ids)
+                                .onSuccess { count ->
+                                    if (activeThread?.id in ids) {
+                                        activeThread = null
+                                        messages = emptyList()
+                                        replyText = ""
+                                    }
+                                    if (liveIncomingThread?.id in ids) {
+                                        liveIncomingThread = null
+                                    }
+                                    bulkDeleteMode = null
+                                    Toast.makeText(context, "تم حذف $count محادثة بنجاح", Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure {
+                                    errorMsg = it.localizedMessage ?: "تعذّر حذف المحادثات"
+                                    Toast.makeText(context, "تعذّر حذف المحادثات: ${it.localizedMessage ?: ""}", Toast.LENGTH_LONG).show()
+                                    bulkDeleteMode = null
+                                }
+                            isDeletingConversation = false
+                        }
+                    },
+                    enabled = !isDeletingConversation && targets.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_bulk_delete_conversations_button")
+                ) {
+                    if (isDeletingConversation) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onError
+                        )
+                    } else {
+                        Text("تأكيد الحذف")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { bulkDeleteMode = null },
+                    enabled = !isDeletingConversation
+                ) {
                     Text("إلغاء")
                 }
             }

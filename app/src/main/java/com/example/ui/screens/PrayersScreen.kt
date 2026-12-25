@@ -35,9 +35,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
@@ -186,7 +188,9 @@ fun PrayersScreen(
                     authorName = newestCloud.authorName.ifBlank { "إدارة صلاتي" },
                     externalLinkUrl = explicitLink
                         ?: legacyUrl?.takeIf { legacyKind == ForumUrlKind.EXTERNAL_LINK },
-                    externalLinkTitle = newestCloud.linkTitle
+                    externalLinkTitle = newestCloud.linkTitle,
+                    fileUrl = newestCloud.fileUrl?.takeIf { ForumRepository.isValidHttpsUrl(it, maxLen = 1000) },
+                    fileName = newestCloud.fileName
                 )
             }
             newestLocal != null -> {
@@ -199,7 +203,9 @@ fun PrayersScreen(
                     authorName = newestLocal.authorName.ifBlank { "إدارة صلاتي" },
                     externalLinkUrl = explicitLink
                         ?: legacyUrl?.takeIf { legacyKind == ForumUrlKind.EXTERNAL_LINK },
-                    externalLinkTitle = newestLocal.linkTitle
+                    externalLinkTitle = newestLocal.linkTitle,
+                    fileUrl = null,
+                    fileName = newestLocal.fileName
                 )
             }
             else -> null
@@ -468,7 +474,9 @@ private data class ForumPreviewSnippet(
     val mediaKind: String,
     val authorName: String,
     val externalLinkUrl: String? = null,
-    val externalLinkTitle: String? = null
+    val externalLinkTitle: String? = null,
+    val fileUrl: String? = null,
+    val fileName: String? = null
 )
 
 @Composable
@@ -479,6 +487,7 @@ private fun ForumPreviewBanner(
     onClick: () -> Unit
 ) {
     val externalLinkUrl = latestSnippet?.externalLinkUrl?.takeIf { it.isNotBlank() }
+    val remoteFileUrl = latestSnippet?.fileUrl?.takeIf { it.isNotBlank() }
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -567,11 +576,18 @@ private fun ForumPreviewBanner(
                             val linkUrl = snippet.externalLinkUrl?.takeIf { it.isNotBlank() }
                             val linkLabel = snippet.externalLinkTitle?.takeIf { it.isNotBlank() }
                                 ?: linkUrl?.let { ForumRepository.extractHostLabel(it) }
+                            val hasFilePreview = !snippet.fileUrl.isNullOrBlank() || snippet.mediaKind == "FILE"
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 when {
+                                    hasFilePreview -> Icon(
+                                        imageVector = Icons.Filled.AttachFile,
+                                        contentDescription = null,
+                                        tint = WarmGoldGlow,
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                     linkUrl != null -> Icon(
                                         imageVector = Icons.Filled.Link,
                                         contentDescription = null,
@@ -594,6 +610,8 @@ private fun ForumPreviewBanner(
                                 Text(
                                     text = snippet.text.ifBlank {
                                         when {
+                                            hasFilePreview -> snippet.fileName?.takeIf { it.isNotBlank() }
+                                                ?: tr("ملف جديد في المنتدى", "New file in forum")
                                             !linkLabel.isNullOrBlank() -> linkLabel
                                             linkUrl != null -> tr("رابط جديد في المنتدى", "New link in forum")
                                             snippet.mediaKind == "VIDEO" -> tr("فيديو جديد في المنتدى", "New video in forum")
@@ -646,6 +664,32 @@ private fun ForumPreviewBanner(
                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            if (remoteFileUrl != null) {
+                FilledTonalButton(
+                    onClick = { onOpenExternalLink(remoteFileUrl) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = WarmGoldGlow.copy(alpha = 0.16f),
+                        contentColor = WarmGoldGlow
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("prayers_forum_open_file_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = tr("فتح / تحميل الملف", "Open / Download File"),
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }

@@ -1271,9 +1271,10 @@ test("Multi-conversation Live Support Chat isolates users, blocks CLOSED writes,
     })
   );
 
-  // History is preserved: user can still read closed conversation & messages, and CANNOT delete/update messages (even owner)
+  // History is preserved for users and messages remain strictly immutable (even owner cannot edit)
   await assertSucceeds(aliceDb.collection("supportThreads").doc(CONV_1).collection("messages").get());
-  await assertFails(ownerDb.collection("supportThreads").doc(CONV_1).collection("messages").doc("m1").delete());
+  await assertFails(aliceDb.collection("supportThreads").doc(CONV_1).collection("messages").doc("m1").delete());
+  await assertFails(aliceDb.collection("supportThreads").doc(CONV_1).delete());
   await assertFails(ownerDb.collection("supportThreads").doc(CONV_1).collection("messages").doc("m1").update({ text: "edit" }));
 
   // User can STILL post in their second OPEN conversation (CONV_2)
@@ -1282,6 +1283,11 @@ test("Multi-conversation Live Support Chat isolates users, blocks CLOSED writes,
       validMessage(ALICE_UID, "USER", "رسالة جديدة في محادثة مفتوحة", new Date(Date.now() - 500))
     )
   );
+
+  // Verified admin/owner can completely cancel/delete a conversation and its messages
+  await assertSucceeds(ownerDb.collection("supportThreads").doc(CONV_1).collection("messages").doc("m1").delete());
+  await assertSucceeds(ownerDb.collection("supportThreads").doc(CONV_1).collection("messages").doc("a1").delete());
+  await assertSucceeds(ownerDb.collection("supportThreads").doc(CONV_1).delete());
 });
 
 test("Security audit logs accept Owner-only ADMIN_REVOKED and ADMIN_SUSPENDED entries with rev_ IDs", async () => {
@@ -1417,6 +1423,45 @@ test("Forum posts support LINK, IMAGE, and VIDEO Firebase Storage fields while r
       mediaKind: "IMAGE",
       mediaUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/private%2F1.jpg?alt=media",
       mediaStoragePath: "private/1.jpg",
+      createdAt: now,
+    })
+  );
+  // Valid FILE attachment post stored in Firebase Storage under forum/files/
+  await assertSucceeds(
+    ownerDb.collection("forumPosts").doc("post_file_1").set({
+      authorId: ADMIN_UID,
+      authorName: "إدارة صلاتي",
+      text: "جدول الأذكار",
+      mediaKind: "FILE",
+      fileUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/forum%2Ffiles%2Fguide.pdf?alt=media",
+      fileName: "guide.pdf",
+      fileMimeType: "application/pdf",
+      fileSizeBytes: 124500,
+      mediaStoragePath: "forum/files/guide.pdf",
+      createdAt: now,
+    })
+  );
+  // Insecure http:// fileUrl and oversized fileSizeBytes (> 25 MB) rejected
+  await assertFails(
+    ownerDb.collection("forumPosts").doc("post_bad_file_url").set({
+      authorId: ADMIN_UID,
+      authorName: "إدارة صلاتي",
+      text: "ملف غير آمن",
+      mediaKind: "FILE",
+      fileUrl: "http://example.com/guide.pdf",
+      fileName: "guide.pdf",
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    ownerDb.collection("forumPosts").doc("post_huge_file").set({
+      authorId: ADMIN_UID,
+      authorName: "إدارة صلاتي",
+      text: "ملف ضخم",
+      mediaKind: "FILE",
+      fileUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/forum%2Ffiles%2Fbig.zip?alt=media",
+      fileName: "big.zip",
+      fileSizeBytes: 30000000,
       createdAt: now,
     })
   );

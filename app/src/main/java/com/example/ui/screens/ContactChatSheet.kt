@@ -211,19 +211,27 @@ fun ContactChatSheet(
     var previewVideoPath by remember { mutableStateOf<String?>(null) }
 
     // Stream all conversations owned strictly by this user (most recent first)
+    var syncedConversationIds by remember(currentUser?.uid) { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(currentUser?.uid, repo) {
         val uid = currentUser?.uid
         if (uid != null && repo != null) {
             repo.observeUserConversations(uid)
                 .catch { }
                 .collect { list ->
+                    val currentIds = list.map { it.id }.toSet()
+                    val curActive = activeConversationId
+                    val wasDeletedRemotely = curActive != null &&
+                        curActive in syncedConversationIds &&
+                        curActive !in currentIds
+                    syncedConversationIds = currentIds
                     conversations = list
-                    if (activeConversationId == null) {
+                    if (curActive == null || wasDeletedRemotely) {
                         val openFirst = list.firstOrNull { !it.isClosed() }
                         activeConversationId = openFirst?.id ?: list.firstOrNull()?.id ?: repo.newConversationId(uid)
                     }
                 }
         } else {
+            syncedConversationIds = emptySet()
             conversations = emptyList()
             activeConversationId = null
         }

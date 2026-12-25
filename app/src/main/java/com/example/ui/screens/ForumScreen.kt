@@ -40,6 +40,8 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Link
@@ -124,6 +126,10 @@ private data class ForumDisplayPost(
     val videoDurationMs: Long = 0L,
     val externalLinkUrl: String? = null,
     val externalLinkTitle: String? = null,
+    val fileUrl: String? = null,
+    val fileName: String? = null,
+    val fileMimeType: String? = null,
+    val fileSizeBytes: Long = 0L,
     val localMediaFile: File? = null,
     val createdAtMillis: Long,
     val isLocalOnly: Boolean
@@ -232,6 +238,10 @@ fun ForumScreen(
                 videoDurationMs = doc.videoDurationMs,
                 externalLinkUrl = resolvedExternalLink,
                 externalLinkTitle = doc.linkTitle,
+                fileUrl = doc.fileUrl?.takeIf { ForumRepository.isValidHttpsUrl(it, maxLen = 1000) },
+                fileName = doc.fileName,
+                fileMimeType = doc.fileMimeType,
+                fileSizeBytes = doc.fileSizeBytes,
                 localMediaFile = ForumRepository.resolveForumMediaFile(context, doc.mediaFileName),
                 createdAtMillis = doc.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
                 isLocalOnly = false
@@ -251,6 +261,10 @@ fun ForumScreen(
                 externalLinkUrl = explicitLink
                     ?: legacyUrl?.takeIf { legacyKind == ForumUrlKind.EXTERNAL_LINK },
                 externalLinkTitle = local.linkTitle,
+                fileUrl = null,
+                fileName = local.fileName,
+                fileMimeType = local.fileMimeType,
+                fileSizeBytes = local.fileSizeBytes,
                 localMediaFile = ForumRepository.resolveForumMediaFile(context, local.mediaFileName),
                 createdAtMillis = local.createdAtMillis,
                 isLocalOnly = true
@@ -278,6 +292,16 @@ fun ForumScreen(
                     Toast.LENGTH_SHORT
                 ).show()
             }
+        }
+    }
+
+    val openLocalAttachment: (File, String?) -> Unit = { file, mimeType ->
+        ForumRepository.openLocalFile(context, file, mimeType).onFailure {
+            Toast.makeText(
+                context,
+                if (lang == AppLanguage.ENGLISH) "No app found to open this file." else "لا يوجد تطبيق على جهازك لفتح هذا الملف.",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -472,6 +496,7 @@ fun ForumScreen(
                                     fullscreenVideoSource = src
                                 },
                                 onOpenExternalLink = openExternalLink,
+                                onOpenLocalFile = openLocalAttachment,
                                 modifier = Modifier
                                     .animateItem()
                                     .graphicsLayer {
@@ -599,6 +624,7 @@ private fun ForumPostCard(
     onOpenImageUrl: (String) -> Unit,
     onOpenFullscreenVideo: (String) -> Unit,
     onOpenExternalLink: (String) -> Unit,
+    onOpenLocalFile: (File, String?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val decodedBitmap = remember(post.mediaPreviewBase64, post.localMediaFile, post.remoteImageUrl) {
@@ -830,6 +856,105 @@ private fun ForumPostCard(
                                 imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Attached downloadable/openable file card
+            val hasAttachedFile = !post.fileUrl.isNullOrBlank() ||
+                (post.mediaKind == "FILE" && post.localMediaFile != null)
+            if (hasAttachedFile) {
+                val displayName = post.fileName?.takeIf { it.isNotBlank() }
+                    ?: post.localMediaFile?.name
+                    ?: tr("ملف مرفق", "Attached file")
+                val extLabel = remember(displayName, post.fileMimeType) {
+                    ForumRepository.fileExtensionLabel(displayName, post.fileMimeType)
+                }
+                val sizeLabel = remember(post.fileSizeBytes, post.localMediaFile) {
+                    val bytes = if (post.fileSizeBytes > 0L) post.fileSizeBytes else post.localMediaFile?.length() ?: 0L
+                    ForumRepository.formatFileSize(bytes)
+                }
+                val openAction: () -> Unit = {
+                    when {
+                        !post.fileUrl.isNullOrBlank() -> onOpenExternalLink(post.fileUrl)
+                        post.localMediaFile != null -> onOpenLocalFile(post.localMediaFile, post.fileMimeType)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = WarmGoldGlow.copy(alpha = 0.08f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.8.dp, WarmGoldGlow.copy(alpha = 0.38f), RoundedCornerShape(16.dp))
+                        .clickable(onClick = openAction)
+                        .testTag("forum_file_card_${post.id}")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = WarmGoldGlow.copy(alpha = 0.16f),
+                                modifier = Modifier.size(42.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Description,
+                                        contentDescription = tr("ملف مرفق", "Attached file"),
+                                        tint = WarmGoldGlow,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = listOf(extLabel, sizeLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        FilledTonalButton(
+                            onClick = openAction,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = WarmGoldGlow.copy(alpha = 0.16f),
+                                contentColor = WarmGoldGlow
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("forum_open_file_button_${post.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = tr("فتح / تحميل الملف", "Open / Download File"),
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
