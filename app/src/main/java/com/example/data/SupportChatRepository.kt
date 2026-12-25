@@ -609,6 +609,11 @@ class SupportChatRepository(
                 runCatching { recordSelfAdminActivation(refreshedUser.uid, email) }
             }
 
+            // Ensure server-issued custom claims (`owner`/`admin`/`role`) are populated for Firebase Storage rules
+            if ((isOwnerOnServer && !hasOwnerClaim) || (!isOwnerOnServer && !hasAdminClaim)) {
+                runCatching { trySyncAdminCustomClaims() }
+            }
+
             AdminAccessCheck.VerifiedAdmin(isPrimaryOwner = isOwnerOnServer)
         } catch (e: CancellationException) {
             throw e
@@ -617,6 +622,22 @@ class SupportChatRepository(
                 e.localizedMessage ?: "تعذّر التحقق من صلاحيات الإدارة من الخادم."
             )
         }
+    }
+
+    suspend fun trySyncAdminCustomClaims(): Boolean = try {
+        val user = auth.currentUser ?: return false
+        val functions = com.google.firebase.functions.FirebaseFunctions.getInstance()
+        val result = functions.getHttpsCallable("claimApprovedAdminRole").call().await()
+        val map = result.data as? Map<*, *>
+        val activated = map?.get("activated") == true
+        if (activated) {
+            user.getIdToken(true).await()
+        }
+        activated
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
     }
 
     suspend fun isCurrentUserCoAdmin(): Boolean {

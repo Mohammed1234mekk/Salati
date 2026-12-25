@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.Log
 import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
@@ -97,6 +98,8 @@ import com.example.data.SupportChatRepository
 import com.example.ui.theme.SuccessJade
 import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.WarmGoldGlow
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
@@ -191,15 +194,34 @@ fun AdminForumPanel(
             feedbackError = null
             feedbackSuccess = null
             canRetryUpload = false
-            val res = ForumRepository.copyUriToForumFile(context, uri)
-            isPreparingMedia = false
-            res.onSuccess { picked ->
-                pickedForumFile = picked
-                pickedMediaFile = picked.file
-                pickedMediaKind = "FILE"
-                pickedVideoDurationMs = 0L
-            }.onFailure { err ->
-                feedbackError = err.localizedMessage ?: "تعذّر تجهيز الملف المحدد"
+            uploadStageLabel = "جاري تجهيز الملف..."
+            try {
+                val res = ForumRepository.copyUriToForumFile(context, uri)
+                res.onSuccess { picked ->
+                    val ext = picked.displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    if (ForumRepository.isVideoExtensionOrMime(ext, picked.mimeType)) {
+                        pickedForumFile = null
+                        pickedMediaFile = picked.file
+                        pickedMediaKind = "VIDEO"
+                        pickedVideoDurationMs = ForumRepository.extractVideoDurationMs(picked.file)
+                    } else if (picked.mimeType.startsWith("image/") && ext in setOf("jpg", "jpeg", "png", "webp")) {
+                        pickedForumFile = null
+                        pickedMediaFile = picked.file
+                        pickedMediaKind = "IMAGE"
+                        pickedVideoDurationMs = 0L
+                    } else {
+                        pickedForumFile = picked
+                        pickedMediaFile = picked.file
+                        pickedMediaKind = "FILE"
+                        pickedVideoDurationMs = 0L
+                    }
+                }.onFailure { err ->
+                    Log.e("ForumUpload", "Failed preparing picked file: ${err.message}", err)
+                    feedbackError = err.localizedMessage ?: "تعذّر تجهيز الملف المحدد"
+                }
+            } finally {
+                isPreparingMedia = false
+                uploadStageLabel = ""
             }
         }
     }
@@ -226,94 +248,161 @@ fun AdminForumPanel(
                 feedbackError = "اكتب نصاً أو اختر صورة أو فيديو أو ملفاً أو رابطاً قبل النشر"
             cleanUrl.isNotEmpty() && urlKind == ForumUrlKind.INVALID ->
                 feedbackError = "الرابط غير صحيح — يجب أن يبدأ بـ https:// ويحتوي على نطاق صالح"
+            cloudRepository != null && runCatching { Firebase.auth.currentUser }.getOrNull() == null ->
+                feedbackError = "يجب تسجيل الدخول أولاً لرفع الصور والملفات والنشر في المنتدى."
             else -> {
                 feedbackError = null
                 feedbackSuccess = null
                 canRetryUpload = false
                 isPublishing = true
                 uploadProgress = 0f
-                uploadStageLabel = ""
+                uploadStageLabel = "جاري تجهيز الملف..."
 
                 scope.launch {
-                    if (cloudRepository != null) {
-                        var uploadedMediaUrl: String? = null
-                        var uploadedStoragePath: String? = null
-                        var uploadedThumbUrl: String? = null
-                        var uploadedFileUrl: String? = null
-                        var legacyPreviewB64: String? = null
-                        var usedImageFallback = false
+                    try {
+                        if (cloudRepository != null) {
+                            var uploadedMediaUrl: String? = null
+                            var uploadedStoragePath: String? = null
+                            var uploadedThumbUrl: String? = null
+                            var uploadedFileUrl: String? = null
+                            var legacyPreviewB64: String? = null
+                            var usedImageFallback = false
 
-                        // Upload attached photo or document file
-                        if (effectiveKind == "FILE" && attachedFile != null) {
-                            uploadStageLabel = "جارٍ رفع الملف..."
-                            val fileRes = cloudRepository.uploadFileToStorage(
-                                file = attachedFile.file,
-                                mimeType = attachedFile.mimeType,
-                                originalFileName = attachedFile.displayName,
-                                onProgress = { uploadProgress = it }
-                            )
-                            val uploaded = fileRes.getOrElse { err ->
-                                isPublishing = false
-                                uploadStageLabel = ""
-                                canRetryUpload = true
-                                feedbackError = err.localizedMessage ?: "فشل رفع الملف — يمكنك إعادة المحاولة"
-                                return@launch
-                            }
-                            uploadedFileUrl = uploaded.downloadUrl
-                            uploadedStoragePath = uploaded.storagePath
-                        } else if (mediaFile != null && effectiveKind == "IMAGE") {
-                            uploadStageLabel = "جارٍ تجهيز ورفع الصورة..."
-                            val compressed = ForumRepository.prepareCompressedImageForUpload(mediaFile) ?: mediaFile
-                            val upRes = cloudRepository.uploadMediaToStorage(
-                                file = compressed,
-                                isVideo = false,
-                                onProgress = { uploadProgress = it }
-                            )
-                            val uploaded = upRes.getOrNull()
-                            if (uploaded != null) {
-                                uploadedMediaUrl = uploaded.downloadUrl
-                                uploadedStoragePath = uploaded.storagePath
-                            } else {
-                                // Reliable fallback: embed compressed JPEG directly in Firestore so image posting always works
-                                uploadStageLabel = "جارٍ ضغط الصورة وحفظها في قاعدة البيانات..."
-                                uploadProgress = 0.65f
-                                val b64 = ForumRepository.encodeCompressedImageBase64(compressed)
-                                if (b64.isNullOrBlank()) {
-                                    if (compressed !== mediaFile) runCatching { compressed.delete() }
-                                    isPublishing = false
-                                    uploadStageLabel = ""
+                            // Upload attached photo, video, or document file to Firebase Storage
+                            if (effectiveKind == "FILE" && attachedFile != null) {
+                                uploadStageLabel = "جاري رفع الملف..."
+                                val fileRes = cloudRepository.uploadFileToStorage(
+                                    file = attachedFile.file,
+                                    mimeType = attachedFile.mimeType,
+                                    originalFileName = attachedFile.displayName,
+                                    onProgress = { uploadProgress = it }
+                                )
+                                val uploaded = fileRes.getOrElse { err ->
+                                    Log.e("ForumUpload", "Document upload failed: ${err.message}", err)
                                     canRetryUpload = true
-                                    feedbackError = "تعذّر رفع الصورة أو ضغطها — جرب صورة أخرى أو أعد المحاولة"
+                                    feedbackError = "فشل رفع الملف: ${err.localizedMessage ?: "تحقق من الاتصال وصلاحيات Firebase Storage"}"
                                     return@launch
                                 }
-                                legacyPreviewB64 = b64
-                                usedImageFallback = true
-                                uploadProgress = 0.9f
+                                uploadedFileUrl = uploaded.downloadUrl
+                                uploadedStoragePath = uploaded.storagePath
+                            } else if (mediaFile != null && effectiveKind == "VIDEO") {
+                                uploadStageLabel = "جاري رفع الفيديو..."
+                                val vidRes = cloudRepository.uploadMediaToStorage(
+                                    file = mediaFile,
+                                    isVideo = true,
+                                    onProgress = { uploadProgress = it * 0.9f }
+                                )
+                                val uploaded = vidRes.getOrElse { err ->
+                                    Log.e("ForumUpload", "Video upload failed: ${err.message}", err)
+                                    canRetryUpload = true
+                                    feedbackError = "فشل رفع الفيديو: ${err.localizedMessage ?: "تحقق من الاتصال وصلاحيات Firebase Storage"}"
+                                    return@launch
+                                }
+                                uploadedMediaUrl = uploaded.downloadUrl
+                                uploadedStoragePath = uploaded.storagePath
+
+                                uploadStageLabel = "جاري رفع الصورة المصغرة..."
+                                val thumbFile = ForumRepository.extractVideoThumbnailFile(context, mediaFile)
+                                if (thumbFile != null) {
+                                    cloudRepository.uploadMediaToStorage(
+                                        file = thumbFile,
+                                        isVideo = false,
+                                        isThumbnail = true,
+                                        onProgress = { uploadProgress = 0.9f + it * 0.1f }
+                                    ).onSuccess { uploadedThumbUrl = it.downloadUrl }
+                                        .onFailure { Log.w("ForumUpload", "Thumbnail upload skipped: ${it.message}") }
+                                    runCatching { thumbFile.delete() }
+                                }
+                            } else if (mediaFile != null && effectiveKind == "IMAGE") {
+                                uploadStageLabel = "جاري تجهيز الصورة..."
+                                val prepared = ForumRepository.prepareCompressedImageForUpload(mediaFile) ?: mediaFile
+                                uploadStageLabel = "جاري رفع الصورة..."
+                                val upRes = cloudRepository.uploadMediaToStorage(
+                                    file = prepared,
+                                    isVideo = false,
+                                    onProgress = { uploadProgress = it }
+                                )
+                                val uploaded = upRes.getOrNull()
+                                if (uploaded != null) {
+                                    uploadedMediaUrl = uploaded.downloadUrl
+                                    uploadedStoragePath = uploaded.storagePath
+                                } else {
+                                    val storageErr = upRes.exceptionOrNull()
+                                    Log.e("ForumUpload", "Image Storage upload failed, trying Firestore fallback: ${storageErr?.message}", storageErr)
+                                    uploadStageLabel = "جاري ضغط الصورة وحفظها في قاعدة البيانات..."
+                                    uploadProgress = 0.65f
+                                    val b64 = ForumRepository.encodeCompressedImageBase64(prepared)
+                                    if (b64.isNullOrBlank()) {
+                                        if (prepared !== mediaFile) runCatching { prepared.delete() }
+                                        canRetryUpload = true
+                                        feedbackError = "فشل رفع الصورة: ${storageErr?.localizedMessage ?: "تعذّر ضغط الصورة أو رفعها"}"
+                                        return@launch
+                                    }
+                                    legacyPreviewB64 = b64
+                                    usedImageFallback = true
+                                    uploadProgress = 0.9f
+                                }
+                                if (prepared !== mediaFile) runCatching { prepared.delete() }
                             }
-                            if (compressed !== mediaFile) runCatching { compressed.delete() }
-                        }
 
-                        uploadStageLabel = "جارٍ حفظ المنشور..."
-                        val directVideoUrlParam = if (urlKind == ForumUrlKind.DIRECT_VIDEO) cleanUrl else null
-                        val externalLinkUrlParam = if (urlKind == ForumUrlKind.EXTERNAL_LINK) cleanUrl else null
+                            uploadStageLabel = "جاري حفظ المنشور في المنتدى..."
+                            val directVideoUrlParam = if (urlKind == ForumUrlKind.DIRECT_VIDEO) cleanUrl else null
+                            val externalLinkUrlParam = if (urlKind == ForumUrlKind.EXTERNAL_LINK) cleanUrl else null
 
-                        cloudRepository.publishPost(
-                            text = cleanText,
-                            mediaKind = effectiveKind,
-                            mediaPreviewBase64 = legacyPreviewB64,
-                            mediaFileName = null,
-                            videoUrl = directVideoUrlParam,
-                            mediaUrl = uploadedMediaUrl,
-                            mediaStoragePath = uploadedStoragePath,
-                            thumbnailUrl = uploadedThumbUrl,
-                            videoDurationMs = 0L,
-                            linkUrl = externalLinkUrlParam,
-                            linkTitle = if (externalLinkUrlParam != null) cleanLinkTitle.ifBlank { null } else null,
-                            fileUrl = uploadedFileUrl,
-                            fileName = attachedFile?.takeIf { effectiveKind == "FILE" }?.displayName,
-                            fileMimeType = attachedFile?.takeIf { effectiveKind == "FILE" }?.mimeType,
-                            fileSizeBytes = attachedFile?.takeIf { effectiveKind == "FILE" }?.sizeBytes ?: 0L
-                        ).onSuccess {
+                            cloudRepository.publishPost(
+                                text = cleanText,
+                                mediaKind = effectiveKind,
+                                mediaPreviewBase64 = legacyPreviewB64,
+                                mediaFileName = null,
+                                videoUrl = directVideoUrlParam,
+                                mediaUrl = uploadedMediaUrl,
+                                mediaStoragePath = uploadedStoragePath,
+                                thumbnailUrl = uploadedThumbUrl,
+                                videoDurationMs = if (effectiveKind == "VIDEO") pickedVideoDurationMs else 0L,
+                                linkUrl = externalLinkUrlParam,
+                                linkTitle = if (externalLinkUrlParam != null) cleanLinkTitle.ifBlank { null } else null,
+                                fileUrl = uploadedFileUrl,
+                                fileName = attachedFile?.takeIf { effectiveKind == "FILE" }?.displayName,
+                                fileMimeType = attachedFile?.takeIf { effectiveKind == "FILE" }?.mimeType,
+                                fileSizeBytes = attachedFile?.takeIf { effectiveKind == "FILE" }?.sizeBytes ?: 0L
+                            ).onSuccess {
+                                postText = ""
+                                urlInput = ""
+                                linkTitleInput = ""
+                                pickedMediaFile = null
+                                pickedForumFile = null
+                                pickedMediaKind = "NONE"
+                                pickedVideoDurationMs = 0L
+                                uploadProgress = 0f
+                                feedbackSuccess = if (usedImageFallback) {
+                                    "اكتمل الرفع بنجاح — تم نشر الصورة للجميع (نسخة مضغوطة عبر قاعدة البيانات لتعذّر الوصول إلى Storage)"
+                                } else {
+                                    "اكتمل الرفع بنجاح — تم النشر في المنتدى للجميع"
+                                }
+                            }.onFailure { err ->
+                                Log.e("ForumUpload", "Firestore publishPost failed: ${err.message}", err)
+                                canRetryUpload = mediaFile != null || attachedFile != null
+                                feedbackError = "فشل حفظ المنشور: ${err.localizedMessage ?: "أعد المحاولة"}"
+                            }
+                        } else {
+                            val newPost = LocalForumPost(
+                                id = "lp_${UUID.randomUUID().toString().replace("-", "").take(14)}",
+                                authorName = "إدارة صلاتي",
+                                text = cleanText,
+                                mediaKind = effectiveKind,
+                                mediaFileName = mediaFile?.name,
+                                videoUrl = if (urlKind == ForumUrlKind.DIRECT_VIDEO) cleanUrl else null,
+                                videoDurationMs = if (effectiveKind == "VIDEO") pickedVideoDurationMs else 0L,
+                                linkUrl = if (urlKind == ForumUrlKind.EXTERNAL_LINK) cleanUrl else null,
+                                linkTitle = if (urlKind == ForumUrlKind.EXTERNAL_LINK) cleanLinkTitle.ifBlank { null } else null,
+                                fileName = attachedFile?.takeIf { effectiveKind == "FILE" }?.displayName,
+                                fileMimeType = attachedFile?.takeIf { effectiveKind == "FILE" }?.mimeType,
+                                fileSizeBytes = attachedFile?.takeIf { effectiveKind == "FILE" }?.sizeBytes ?: 0L,
+                                createdAtMillis = System.currentTimeMillis()
+                            )
+                            val updated = listOf(newPost) + localPosts
+                            ForumRepository.saveLocalPosts(context, updated)
+                            localPosts = updated
                             postText = ""
                             urlInput = ""
                             linkTitleInput = ""
@@ -321,47 +410,12 @@ fun AdminForumPanel(
                             pickedForumFile = null
                             pickedMediaKind = "NONE"
                             pickedVideoDurationMs = 0L
-                            uploadProgress = 0f
-                            uploadStageLabel = ""
-                            feedbackSuccess = if (usedImageFallback) {
-                                "تم نشر الصورة بنجاح في المنتدى للجميع (نسخة مضغوطة عبر قاعدة البيانات)"
-                            } else {
-                                "تم النشر في المنتدى — سيظهر الآن لجميع المستخدمين"
-                            }
-                        }.onFailure {
-                            canRetryUpload = mediaFile != null || attachedFile != null
-                            uploadStageLabel = ""
-                            feedbackError = it.localizedMessage ?: "تعذّر حفظ المنشور — أعد المحاولة"
+                            feedbackSuccess = "تم الحفظ — سيظهر المنشور في المنتدى على هذا الجهاز"
                         }
-                    } else {
-                        val newPost = LocalForumPost(
-                            id = "lp_${UUID.randomUUID().toString().replace("-", "").take(14)}",
-                            authorName = "إدارة صلاتي",
-                            text = cleanText,
-                            mediaKind = effectiveKind,
-                            mediaFileName = mediaFile?.name,
-                            videoUrl = if (urlKind == ForumUrlKind.DIRECT_VIDEO) cleanUrl else null,
-                            videoDurationMs = if (effectiveKind == "VIDEO") pickedVideoDurationMs else 0L,
-                            linkUrl = if (urlKind == ForumUrlKind.EXTERNAL_LINK) cleanUrl else null,
-                            linkTitle = if (urlKind == ForumUrlKind.EXTERNAL_LINK) cleanLinkTitle.ifBlank { null } else null,
-                            fileName = attachedFile?.takeIf { effectiveKind == "FILE" }?.displayName,
-                            fileMimeType = attachedFile?.takeIf { effectiveKind == "FILE" }?.mimeType,
-                            fileSizeBytes = attachedFile?.takeIf { effectiveKind == "FILE" }?.sizeBytes ?: 0L,
-                            createdAtMillis = System.currentTimeMillis()
-                        )
-                        val updated = listOf(newPost) + localPosts
-                        ForumRepository.saveLocalPosts(context, updated)
-                        localPosts = updated
-                        postText = ""
-                        urlInput = ""
-                        linkTitleInput = ""
-                        pickedMediaFile = null
-                        pickedForumFile = null
-                        pickedMediaKind = "NONE"
-                        pickedVideoDurationMs = 0L
-                        feedbackSuccess = "تم الحفظ — سيظهر المنشور في المنتدى على هذا الجهاز"
+                    } finally {
+                        isPublishing = false
+                        uploadStageLabel = ""
                     }
-                    isPublishing = false
                 }
             }
         }

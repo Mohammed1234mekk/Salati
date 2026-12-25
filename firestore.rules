@@ -149,7 +149,7 @@ service cloud.firestore {
         (!('fileUrl' in data) || isValidHttpsUrl(data.fileUrl, 1000)) &&
         (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 120)) &&
         (!('fileMimeType' in data) || (data.fileMimeType is string && data.fileMimeType.size() <= 100)) &&
-        (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 26214400)) &&
+        (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 104857600)) &&
         (
           data.text.size() > 0 ||
           data.mediaKind != 'NONE' ||

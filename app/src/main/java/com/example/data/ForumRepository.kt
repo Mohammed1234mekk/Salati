@@ -8,6 +8,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.annotation.Keep
 import androidx.core.content.FileProvider
@@ -148,35 +149,20 @@ class ForumRepository(
         )
     }
 
-    suspend fun uploadMediaToStorage(
+    private suspend fun executeStorageUploadWithRetry(
+        storagePath: String,
         file: File,
-        isVideo: Boolean,
-        isThumbnail: Boolean = false,
-        onProgress: (Float) -> Unit = {}
-    ): Result<UploadedForumMedia> {
-        return try {
-            val user = auth.currentUser
-                ?: throw IllegalStateException("تسجيل دخول المشرف مطلوب لرفع الملفات")
-            val ext = file.extension.lowercase().ifBlank { if (isVideo) "mp4" else "jpg" }
-            val folder = when {
-                isThumbnail -> "forum/thumbnails"
-                isVideo -> "forum/videos"
-                else -> "forum/images"
-            }
-            val contentType = when {
-                isVideo && ext == "webm" -> "video/webm"
-                isVideo && ext == "mov" -> "video/quicktime"
-                isVideo -> "video/mp4"
-                ext == "png" -> "image/png"
-                ext == "webp" -> "image/webp"
-                else -> "image/jpeg"
-            }
-            val storagePath = "$folder/${user.uid}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext"
-            val storageRef = Firebase.storage.reference.child(storagePath)
-            val metadata = StorageMetadata.Builder()
-                .setContentType(contentType)
-                .build()
+        metadata: StorageMetadata,
+        onProgress: (Float) -> Unit
+    ): UploadedForumMedia {
+        val user = auth.currentUser
+            ?: throw IllegalStateException("يجب تسجيل الدخول أولاً لرفع الملفات إلى المنتدى.")
 
+        // Ensure a valid Auth token exists before starting upload
+        runCatching { user.getIdToken(false).await() }
+
+        suspend fun attempt(): UploadedForumMedia {
+            val storageRef = Firebase.storage.reference.child(storagePath)
             val uploadTask = storageRef.putFile(Uri.fromFile(file), metadata)
             uploadTask.addOnProgressListener { snap ->
                 val total = snap.totalByteCount
@@ -188,26 +174,115 @@ class ForumRepository(
             uploadTask.await()
             val downloadUrl = storageRef.downloadUrl.await().toString()
             onProgress(1f)
-            Result.success(UploadedForumMedia(downloadUrl = downloadUrl, storagePath = storagePath))
+            return UploadedForumMedia(downloadUrl = downloadUrl, storagePath = storagePath)
+        }
+
+        return try {
+            attempt()
+        } catch (e: StorageException) {
+            Log.e(
+                TAG,
+                "Storage upload failed: path=$storagePath, contentType=${metadata.contentType}, " +
+                    "size=${file.length()}, uid=${user.uid}, email=${user.email}, " +
+                    "errorCode=${e.errorCode}, httpCode=${e.httpResultCode}, msg=${e.message}",
+                e
+            )
+            if (e.errorCode == StorageException.ERROR_NOT_AUTHORIZED ||
+                e.errorCode == StorageException.ERROR_NOT_AUTHENTICATED
+            ) {
+                // Attempt server claim sync once (for co-admins) + force-refresh ID token, then retry once
+                runCatching {
+                    val functions = com.google.firebase.functions.FirebaseFunctions.getInstance()
+                    functions.getHttpsCallable("claimApprovedAdminRole").call().await()
+                }
+                val refreshed = runCatching { user.getIdToken(true).await() }.isSuccess
+                if (refreshed) {
+                    Log.i(TAG, "Retrying Storage upload after token refresh: path=$storagePath")
+                    return attempt()
+                }
+            }
+            throw e
+        }
+    }
+
+    private fun friendlyStorageError(e: StorageException, isDocument: Boolean): String {
+        val devHint = " [code=${e.errorCode}, http=${e.httpResultCode}]"
+        return when (e.errorCode) {
+            StorageException.ERROR_BUCKET_NOT_FOUND,
+            StorageException.ERROR_PROJECT_NOT_FOUND,
+            StorageException.ERROR_OBJECT_NOT_FOUND ->
+                "لم يتم تفعيل Firebase Storage في لوحة Firebase بعد. يرجى تفعيل Storage ونشر storage.rules.$devHint"
+            StorageException.ERROR_NOT_AUTHENTICATED ->
+                "انتهت جلسة تسجيل الدخول. يرجى تسجيل الدخول مرة أخرى لرفع الملفات.$devHint"
+            StorageException.ERROR_NOT_AUTHORIZED ->
+                if (isDocument) {
+                    "تم رفض صلاحية رفع الملف من قواعد Firebase Storage. تأكد من صلاحية الأدمن/المالك ونشر storage.rules.$devHint"
+                } else {
+                    "تم رفض صلاحية رفع الصورة من قواعد Firebase Storage. تأكد من صلاحية الأدمن/المالك ونشر storage.rules.$devHint"
+                }
+            StorageException.ERROR_QUOTA_EXCEEDED ->
+                "تم تجاوز المساحة المتاحة في Firebase Storage.$devHint"
+            StorageException.ERROR_RETRY_LIMIT_EXCEEDED ->
+                "انقطع الاتصال أثناء الرفع. تحقق من الإنترنت وأعد المحاولة.$devHint"
+            StorageException.ERROR_CANCELED ->
+                "تم إلغاء عملية الرفع. يمكنك إعادة المحاولة."
+            else -> (e.localizedMessage ?: "تعذّر رفع الملف إلى السحابة. أعد المحاولة.") + devHint
+        }
+    }
+
+    suspend fun uploadMediaToStorage(
+        file: File,
+        isVideo: Boolean,
+        isThumbnail: Boolean = false,
+        onProgress: (Float) -> Unit = {}
+    ): Result<UploadedForumMedia> {
+        return try {
+            val user = auth.currentUser
+                ?: throw IllegalStateException("يجب تسجيل الدخول أولاً لرفع الصور أو الفيديوهات إلى المنتدى.")
+            val size = file.length()
+            if (size <= 0L) {
+                throw IllegalArgumentException("الملف المحدد فارغ أو تعذّرت قراءته.")
+            }
+            val maxBytes = if (isVideo) MAX_FORUM_VIDEO_BYTES else MAX_FORUM_IMAGE_BYTES
+            if (size > maxBytes) {
+                val limitMb = if (isVideo) 100 else 10
+                throw IllegalArgumentException("حجم الملف أكبر من الحد المسموح ($limitMb ميجابايت).")
+            }
+
+            val rawExt = file.extension.lowercase(Locale.ROOT)
+            val ext = when {
+                isVideo && rawExt in setOf("mp4", "webm", "mov", "mkv", "3gp") -> rawExt
+                isVideo -> "mp4"
+                rawExt in setOf("png", "webp", "jpg", "jpeg") -> if (rawExt == "jpeg") "jpg" else rawExt
+                else -> "jpg"
+            }
+            val folder = when {
+                isThumbnail -> "forum/thumbnails"
+                isVideo -> "forum/videos"
+                else -> "forum/images"
+            }
+            val contentType = when {
+                isVideo && ext == "webm" -> "video/webm"
+                isVideo && ext == "mov" -> "video/quicktime"
+                isVideo && ext == "mkv" -> "video/x-matroska"
+                isVideo && ext == "3gp" -> "video/3gpp"
+                isVideo -> "video/mp4"
+                ext == "png" -> "image/png"
+                ext == "webp" -> "image/webp"
+                else -> "image/jpeg"
+            }
+            val storagePath = "$folder/${user.uid}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext"
+            val metadata = StorageMetadata.Builder()
+                .setContentType(contentType)
+                .build()
+
+            Result.success(executeStorageUploadWithRetry(storagePath, file, metadata, onProgress))
         } catch (e: CancellationException) {
             throw e
         } catch (e: StorageException) {
-            val friendly = when (e.errorCode) {
-                StorageException.ERROR_BUCKET_NOT_FOUND,
-                StorageException.ERROR_PROJECT_NOT_FOUND,
-                StorageException.ERROR_OBJECT_NOT_FOUND ->
-                    "لم يتم تفعيل Firebase Storage في لوحة Firebase بعد. يرجى تفعيله ثم إعادة المحاولة."
-                StorageException.ERROR_NOT_AUTHENTICATED,
-                StorageException.ERROR_NOT_AUTHORIZED ->
-                    "لا تملك صلاحية الرفع إلى Firebase Storage. تأكد من صلاحية الأدمن ونشر قواعد Storage."
-                StorageException.ERROR_QUOTA_EXCEEDED ->
-                    "تم تجاوز المساحة المتاحة في Firebase Storage."
-                StorageException.ERROR_RETRY_LIMIT_EXCEEDED ->
-                    "انقطع الاتصال أثناء الرفع. تحقق من الإنترنت وأعد المحاولة."
-                else -> e.localizedMessage ?: "تعذّر رفع الملف إلى السحابة. أعد المحاولة."
-            }
-            Result.failure(IllegalStateException(friendly, e))
+            Result.failure(IllegalStateException(friendlyStorageError(e, isDocument = false), e))
         } catch (e: Exception) {
+            Log.e(TAG, "Unexpected media upload error: ${e.message}", e)
             Result.failure(e)
         }
     }
@@ -220,59 +295,45 @@ class ForumRepository(
     ): Result<UploadedForumMedia> {
         return try {
             val user = auth.currentUser
-                ?: throw IllegalStateException("تسجيل دخول المشرف مطلوب لرفع الملفات")
+                ?: throw IllegalStateException("يجب تسجيل الدخول أولاً لرفع الملفات إلى المنتدى.")
             val size = file.length()
-            require(size in 1L..MAX_FORUM_FILE_BYTES) {
-                "حجم الملف يجب أن يكون أقل من 25 ميجابايت."
+            if (size <= 0L) {
+                throw IllegalArgumentException("الملف المحدد فارغ أو تعذّرت قراءته.")
             }
-            val safeMime = mimeType.trim().lowercase(Locale.ROOT).ifBlank { "application/octet-stream" }
+            require(size <= MAX_FORUM_FILE_BYTES) {
+                "حجم الملف يجب أن يكون أقل من 100 ميجابايت."
+            }
             val ext = originalFileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
                 .ifBlank { file.extension.lowercase(Locale.ROOT) }
                 .filter { it.isLetterOrDigit() }
                 .take(10)
+            val safeMime = resolveCanonicalMime(ext, mimeType)
             require(!isBlockedFile(ext, safeMime)) {
                 "هذا النوع من الملفات غير مسموح به لأسباب أمنية."
             }
 
             val suffix = if (ext.isNotEmpty()) ".$ext" else ""
             val storagePath = "forum/files/${user.uid}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}$suffix"
-            val storageRef = Firebase.storage.reference.child(storagePath)
+            // Use strictly ASCII filename inside HTTP Content-Disposition header to avoid OkHttp/Storage 400 errors on Arabic names.
+            // The full Arabic display name is stored inside Firestore's `fileName` field.
+            val asciiSafeName = sanitizeDisplayFileName(originalFileName)
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .trim('_', '.')
+                .ifBlank { "forum_attachment" }
+                .let { if (it.contains('.') || suffix.isEmpty()) it else "$it$suffix" }
+                .take(80)
             val metadata = StorageMetadata.Builder()
                 .setContentType(safeMime)
-                .setContentDisposition("attachment; filename=\"${sanitizeDisplayFileName(originalFileName).replace("\"", "")}\"")
+                .setContentDisposition("attachment; filename=\"$asciiSafeName\"")
                 .build()
 
-            val uploadTask = storageRef.putFile(Uri.fromFile(file), metadata)
-            uploadTask.addOnProgressListener { snap ->
-                val total = snap.totalByteCount
-                if (total > 0L) {
-                    val pct = (snap.bytesTransferred.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                    onProgress(pct)
-                }
-            }
-            uploadTask.await()
-            val downloadUrl = storageRef.downloadUrl.await().toString()
-            onProgress(1f)
-            Result.success(UploadedForumMedia(downloadUrl = downloadUrl, storagePath = storagePath))
+            Result.success(executeStorageUploadWithRetry(storagePath, file, metadata, onProgress))
         } catch (e: CancellationException) {
             throw e
         } catch (e: StorageException) {
-            val friendly = when (e.errorCode) {
-                StorageException.ERROR_BUCKET_NOT_FOUND,
-                StorageException.ERROR_PROJECT_NOT_FOUND,
-                StorageException.ERROR_OBJECT_NOT_FOUND ->
-                    "لم يتم تفعيل Firebase Storage في لوحة Firebase بعد. يرجى تفعيله ثم إعادة المحاولة."
-                StorageException.ERROR_NOT_AUTHENTICATED,
-                StorageException.ERROR_NOT_AUTHORIZED ->
-                    "لا تملك صلاحية رفع الملفات إلى Firebase Storage. تأكد من نشر قواعد storage.rules."
-                StorageException.ERROR_QUOTA_EXCEEDED ->
-                    "تم تجاوز المساحة المتاحة في Firebase Storage."
-                StorageException.ERROR_RETRY_LIMIT_EXCEEDED ->
-                    "انقطع الاتصال أثناء الرفع. تحقق من الإنترنت وأعد المحاولة."
-                else -> e.localizedMessage ?: "تعذّر رفع الملف إلى السحابة. أعد المحاولة."
-            }
-            Result.failure(IllegalStateException(friendly, e))
+            Result.failure(IllegalStateException(friendlyStorageError(e, isDocument = true), e))
         } catch (e: Exception) {
+            Log.e(TAG, "Unexpected file upload error: ${e.message}", e)
             Result.failure(e)
         }
     }
@@ -427,22 +488,52 @@ class ForumRepository(
     }
 
     companion object {
+        private const val TAG = "ForumStorage"
         const val COLLECTION_PATH = "forumPosts"
-        const val MAX_FORUM_FILE_BYTES = 25L * 1024L * 1024L
+        const val MAX_FORUM_IMAGE_BYTES = 10L * 1024L * 1024L
+        const val MAX_FORUM_VIDEO_BYTES = 100L * 1024L * 1024L
+        const val MAX_FORUM_FILE_BYTES = 100L * 1024L * 1024L
         private const val LOCAL_POSTS_FILE = "forum_posts.json"
         private const val LOCAL_MEDIA_DIR = "forum_media"
         private const val CAMERA_CACHE_DIR = "forum_camera"
         private val ALLOWED_MEDIA_KINDS = setOf("NONE", "IMAGE", "VIDEO", "LINK", "FILE")
         private val HTTPS_URL_REGEX = Regex("^https://[^\\s]+\\.[^\\s]+$")
         private val DIRECT_VIDEO_EXTENSIONS = setOf("mp4", "webm", "mov", "m3u8", "mkv", "3gp")
+        // Block desktop executables and script files; allow PDF, Office, archives, media, and APK attachments as requested.
         private val BLOCKED_FILE_EXTENSIONS = setOf(
-            "apk", "aab", "dex", "jar", "so", "exe", "msi", "bat", "cmd", "sh", "ps1", "vbs", "js", "py", "scr", "com"
+            "aab", "dex", "jar", "so", "exe", "msi", "bat", "cmd", "sh", "ps1", "vbs", "js", "py", "scr", "com"
         )
         private val BLOCKED_MIME_KEYWORDS = setOf(
-            "android.package-archive", "x-msdownload", "x-dosexec", "x-msdos-program",
+            "x-msdownload", "x-dosexec", "x-msdos-program",
             "x-executable", "x-sh", "x-shellscript", "x-bat", "x-msi", "java-archive",
             "javascript", "x-csh", "x-python"
         )
+
+        fun resolveCanonicalMime(extension: String, rawMime: String): String {
+            val extLower = extension.trim().lowercase(Locale.ROOT)
+            val mimeLower = rawMime.trim().lowercase(Locale.ROOT)
+            return when {
+                extLower == "apk" -> "application/vnd.android.package-archive"
+                extLower == "pdf" -> "application/pdf"
+                extLower == "png" -> "image/png"
+                extLower == "webp" -> "image/webp"
+                extLower == "jpg" || extLower == "jpeg" -> "image/jpeg"
+                extLower == "mp4" -> "video/mp4"
+                extLower == "webm" -> "video/webm"
+                extLower == "mov" -> "video/quicktime"
+                extLower == "mkv" -> "video/x-matroska"
+                extLower == "3gp" -> "video/3gpp"
+                mimeLower.isNotBlank() -> mimeLower
+                else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(extLower)
+                    ?: "application/octet-stream"
+            }
+        }
+
+        fun isVideoExtensionOrMime(extension: String, mimeType: String): Boolean {
+            val extLower = extension.trim().lowercase(Locale.ROOT)
+            val mimeLower = mimeType.trim().lowercase(Locale.ROOT)
+            return mimeLower.startsWith("video/") || extLower in setOf("mp4", "webm", "mov", "mkv", "3gp")
+        }
 
         fun isBlockedFile(extension: String, mimeType: String): Boolean {
             val extLower = extension.trim().lowercase(Locale.ROOT)
@@ -518,18 +609,22 @@ class ForumRepository(
                         .orEmpty()
                     val extFromMime = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeRaw).orEmpty().lowercase(Locale.ROOT)
                     val finalExt = extFromName.ifBlank { extFromMime }.filter { it.isLetterOrDigit() }.take(10)
-                    val resolvedMime = mimeRaw.ifBlank {
-                        MimeTypeMap.getSingleton().getMimeTypeFromExtension(finalExt) ?: "application/octet-stream"
-                    }
+                    val resolvedMime = resolveCanonicalMime(finalExt, mimeRaw)
 
                     if (isBlockedFile(finalExt, resolvedMime)) {
                         return@withContext Result.failure(
                             IllegalArgumentException("هذا النوع من الملفات غير مسموح به لأسباب أمنية.")
                         )
                     }
-                    if (reportedSize > MAX_FORUM_FILE_BYTES) {
+                    val maxAllowedBytes = if (resolvedMime.startsWith("image/")) {
+                        MAX_FORUM_IMAGE_BYTES
+                    } else {
+                        MAX_FORUM_FILE_BYTES
+                    }
+                    val limitMb = if (maxAllowedBytes == MAX_FORUM_IMAGE_BYTES) 10 else 100
+                    if (reportedSize > maxAllowedBytes) {
                         return@withContext Result.failure(
-                            IllegalArgumentException("حجم الملف أكبر من الحد المسموح (25 ميجابايت).")
+                            IllegalArgumentException("حجم الملف أكبر من الحد المسموح ($limitMb ميجابايت).")
                         )
                     }
 
@@ -545,8 +640,8 @@ class ForumRepository(
                                 val read = input.read(buf)
                                 if (read <= 0) break
                                 totalWritten += read
-                                if (totalWritten > MAX_FORUM_FILE_BYTES) {
-                                    throw IllegalArgumentException("حجم الملف أكبر من الحد المسموح (25 ميجابايت).")
+                                if (totalWritten > maxAllowedBytes) {
+                                    throw IllegalArgumentException("حجم الملف أكبر من الحد المسموح ($limitMb ميجابايت).")
                                 }
                                 output.write(buf, 0, read)
                             }
@@ -662,6 +757,13 @@ class ForumRepository(
         suspend fun prepareCompressedImageForUpload(source: File, maxDimensionPx: Int = 1600): File? =
             withContext(Dispatchers.IO) {
                 try {
+                    // Preserve original JPG/JPEG/PNG/WEBP directly when already within Storage's 10 MB limit
+                    val ext = source.extension.lowercase(Locale.ROOT)
+                    if (source.exists() && source.length() in 1L..MAX_FORUM_IMAGE_BYTES &&
+                        ext in setOf("jpg", "jpeg", "png", "webp")
+                    ) {
+                        return@withContext source
+                    }
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(source.absolutePath, bounds)
                     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext source

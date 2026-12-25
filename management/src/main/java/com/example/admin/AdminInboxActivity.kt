@@ -256,8 +256,23 @@ private fun AdminInboxRoot() {
 
     LaunchedEffect(currentUser?.uid, adminCheckNonce, repository) {
         if (currentUser != null && repository != null) {
-            isCheckingAdmin = true
-            adminAccessCheck = repository.verifyAdminAccessOnServer()
+            val alreadyVerified = adminAccessCheck is AdminAccessCheck.VerifiedAdmin
+            if (!alreadyVerified) {
+                isCheckingAdmin = true
+            }
+            val result = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                repository.verifyAdminAccessOnServer()
+            } ?: AdminAccessCheck.Error("انتهت مهلة التحقق من الخادم. تحقق من اتصال الإنترنت وأعد المحاولة.")
+
+            if (alreadyVerified) {
+                // Keep the active screen & upload state intact on transient network errors;
+                // revoke immediately ONLY if the server explicitly denies/suspends access.
+                if (result !is AdminAccessCheck.Error) {
+                    adminAccessCheck = result
+                }
+            } else {
+                adminAccessCheck = result
+            }
             isCheckingAdmin = false
         } else {
             isCheckingAdmin = false
@@ -364,7 +379,7 @@ private fun AdminInboxRoot() {
                 }
             }
 
-            isCheckingAdmin || adminAccessCheck == null -> Box(
+            adminAccessCheck == null || (isCheckingAdmin && adminAccessCheck !is AdminAccessCheck.VerifiedAdmin) -> Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
@@ -1029,8 +1044,8 @@ private fun AdminInboxMainScreen(
     val context = LocalContext.current
     val forumRepository = remember(context) { runCatching { ForumRepository(context) }.getOrNull() }
     val serverRepository = remember(context) { runCatching { ServerConfigRepository(context) }.getOrNull() }
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var monitoringInitialSubTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var monitoringInitialSubTab by rememberSaveable { mutableIntStateOf(0) }
     var threads by remember { mutableStateOf<List<SupportThreadDoc>>(emptyList()) }
     var forumPostsCount by remember { mutableIntStateOf(0) }
     var liveIncomingThread by remember { mutableStateOf<SupportThreadDoc?>(null) }

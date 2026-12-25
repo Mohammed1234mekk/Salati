@@ -370,7 +370,7 @@
         },
         "fileSizeBytes": {
           "type": "integer",
-          "description": "Optional size in bytes of the attached file (max 25 MB)."
+          "description": "Optional size in bytes of the attached file (max 100 MB)."
         },
         "createdAt": {
           "type": "string",

@@ -1441,7 +1441,22 @@ test("Forum posts support LINK, IMAGE, and VIDEO Firebase Storage fields while r
       createdAt: now,
     })
   );
-  // Insecure http:// fileUrl and oversized fileSizeBytes (> 25 MB) rejected
+  // Valid APK attachment post stored in Firebase Storage under forum/files/ (<= 100 MB)
+  await assertSucceeds(
+    ownerDb.collection("forumPosts").doc("post_apk_1").set({
+      authorId: ADMIN_UID,
+      authorName: "إدارة صلاتي",
+      text: "تحديث تطبيق صلاتي",
+      mediaKind: "FILE",
+      fileUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/forum%2Ffiles%2FSalati.apk?alt=media",
+      fileName: "Salati.apk",
+      fileMimeType: "application/vnd.android.package-archive",
+      fileSizeBytes: 36700160,
+      mediaStoragePath: "forum/files/Salati.apk",
+      createdAt: now,
+    })
+  );
+  // Insecure http:// fileUrl and oversized fileSizeBytes (> 100 MB) rejected
   await assertFails(
     ownerDb.collection("forumPosts").doc("post_bad_file_url").set({
       authorId: ADMIN_UID,
@@ -1461,7 +1476,7 @@ test("Forum posts support LINK, IMAGE, and VIDEO Firebase Storage fields while r
       mediaKind: "FILE",
       fileUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/forum%2Ffiles%2Fbig.zip?alt=media",
       fileName: "big.zip",
-      fileSizeBytes: 30000000,
+      fileSizeBytes: 120000000,
       createdAt: now,
     })
   );
