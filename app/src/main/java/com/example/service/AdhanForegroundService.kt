@@ -81,6 +81,12 @@ class AdhanForegroundService : Service() {
                 val lang = enumValues<AppLanguage>().firstOrNull { it.name == langCode }
                     ?: AppLanguage.ARABIC
 
+                if (prayerType == PrayerType.SUNRISE) {
+                    com.example.receiver.PrayerReminderReceiver.showSunriseNotification(this, lang)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+
                 currentPrayerType = prayerType
                 currentMuezzinId = muezzinId
                 currentIsPreview = isPreview

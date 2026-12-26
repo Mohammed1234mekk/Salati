@@ -31,6 +31,26 @@ class AdhanAlarmReceiver : BroadcastReceiver() {
         val wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Salati::AlarmReceiverWakeLock")
         runCatching { wakeLock?.acquire(20_000L) }
 
+        // Sunrise sends a normal message notification only — never Adhan audio or overlay.
+        if (prayerType == PrayerType.SUNRISE) {
+            com.example.receiver.PrayerReminderReceiver.showSunriseNotification(appCtx, lang)
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    if (!isPreview) {
+                        val prefs = LocalPreferencesStore(appCtx).getPreferences()
+                        AlarmScheduler.scheduleAllUpcoming(appCtx, prefs)
+                    }
+                } catch (e: Exception) {
+                    Log.w("AdhanAlarmReceiver", "Failed to reschedule upcoming alarms", e)
+                } finally {
+                    runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+
         // Start foreground service synchronously inside the AlarmManager background-launch exemption window
         val serviceIntent = Intent(appCtx, AdhanForegroundService::class.java).apply {
             action = AdhanForegroundService.ACTION_START_ADHAN

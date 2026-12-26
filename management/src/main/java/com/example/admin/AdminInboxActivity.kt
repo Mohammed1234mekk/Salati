@@ -2294,9 +2294,20 @@ private fun AdminInboxMainScreen(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val cleanReply = SupportChatRepository.sanitizeSupportText(replyText)
                         OutlinedTextField(
                             value = replyText,
-                            onValueChange = { if (it.length <= 1000) replyText = it },
+                            onValueChange = { next ->
+                                if (next.length <= 1000) {
+                                    replyText = if (next.isNotEmpty() &&
+                                        SupportChatRepository.sanitizeSupportText(next).isEmpty()
+                                    ) {
+                                        ""
+                                    } else {
+                                        next
+                                    }
+                                }
+                            },
                             placeholder = { Text("اكتب ردك للمستخدم...") },
                             maxLines = 3,
                             shape = RoundedCornerShape(22.dp),
@@ -2306,7 +2317,7 @@ private fun AdminInboxMainScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Surface(
-                            color = if (replyText.isNotBlank() && !isSending) {
+                            color = if (cleanReply.isNotEmpty() && !isSending) {
                                 SuccessJade
                             } else {
                                 MaterialTheme.colorScheme.surfaceVariant
@@ -2315,9 +2326,10 @@ private fun AdminInboxMainScreen(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .clickable(enabled = replyText.isNotBlank() && !isSending) {
+                                .clickable(enabled = cleanReply.isNotEmpty() && !isSending) {
                                     val threadId = activeThread?.id ?: return@clickable
-                                    val body = replyText.trim()
+                                    val body = SupportChatRepository.sanitizeSupportText(replyText)
+                                    if (body.isEmpty()) return@clickable
                                     isSending = true
                                     scope.launch {
                                         repository.sendAdminReply(
@@ -3142,9 +3154,20 @@ private fun LocalAdminInboxScreen(
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val cleanLocalReply = SupportChatRepository.sanitizeSupportText(replyText)
                 OutlinedTextField(
                     value = replyText,
-                    onValueChange = { if (it.length <= 1000) replyText = it },
+                    onValueChange = { next ->
+                        if (next.length <= 1000) {
+                            replyText = if (next.isNotEmpty() &&
+                                SupportChatRepository.sanitizeSupportText(next).isEmpty()
+                            ) {
+                                ""
+                            } else {
+                                next
+                            }
+                        }
+                    },
                     placeholder = { Text("اكتب ردك هنا...") },
                     maxLines = 3,
                     shape = RoundedCornerShape(22.dp),
@@ -3154,7 +3177,7 @@ private fun LocalAdminInboxScreen(
                 )
                 Spacer(Modifier.width(8.dp))
                 Surface(
-                    color = if (replyText.isNotBlank()) {
+                    color = if (cleanLocalReply.isNotEmpty()) {
                         SuccessJade
                     } else {
                         MaterialTheme.colorScheme.surfaceVariant
@@ -3163,8 +3186,9 @@ private fun LocalAdminInboxScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = replyText.isNotBlank()) {
-                            val body = replyText.trim()
+                        .clickable(enabled = cleanLocalReply.isNotEmpty()) {
+                            val body = SupportChatRepository.sanitizeSupportText(replyText)
+                            if (body.isEmpty()) return@clickable
                             replyText = ""
                             val updated = messages + LocalSupportMsg(
                                 id = "admin_${UUID.randomUUID().toString().take(12)}",

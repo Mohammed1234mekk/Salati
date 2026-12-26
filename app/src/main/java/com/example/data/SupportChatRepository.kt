@@ -263,9 +263,9 @@ class SupportChatRepository(
         return try {
             val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
             val uid = user.uid
-            val safeText = text.trim().take(1000)
+            val safeText = sanitizeSupportText(text)
             val safeKind = mediaKind.takeIf { it in listOf("NONE", "IMAGE", "VIDEO") } ?: "NONE"
-            require(safeText.isNotEmpty() || safeKind != "NONE") { "Empty message" }
+            require(safeText.isNotEmpty() || safeKind != "NONE") { "لا يمكن إرسال رسالة فارغة" }
 
             val targetId = conversationId?.takeIf { it.isNotBlank() } ?: uid
             val threadRef = db.collection("supportThreads").document(targetId)
@@ -417,8 +417,8 @@ class SupportChatRepository(
         return try {
             val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
             val adminUid = user.uid
-            val safeText = text.trim().take(1000)
-            require(safeText.isNotEmpty()) { "Empty reply" }
+            val safeText = sanitizeSupportText(text)
+            require(safeText.isNotEmpty()) { "لا يمكن إرسال رد فارغ" }
 
             val threadRef = db.collection("supportThreads").document(threadId)
             val threadSnap = threadRef.get().await()
@@ -1432,6 +1432,19 @@ class SupportChatRepository(
 
     companion object {
         const val PRIMARY_OWNER_EMAIL = "mohammedemad14112012@gmail.com"
+        private val INVISIBLE_BLANK_REGEX = Regex(
+            "[\\p{Z}\\p{Cc}\\p{Cf}\\u061C\\u180E\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\u2800\\u3164\\uFEFF]+"
+        )
+
+        /**
+         * Returns trimmed message text (max 1000 chars), or empty string if the input
+         * contains only spaces, newlines, tabs, or invisible Unicode blank characters.
+         */
+        fun sanitizeSupportText(raw: String): String {
+            val trimmed = raw.trim()
+            val visibleOnly = INVISIBLE_BLANK_REGEX.replace(trimmed, "")
+            return if (visibleOnly.isEmpty()) "" else trimmed.take(1000)
+        }
 
         fun sha256Hex(raw: String): String {
             val normalized = raw.trim().lowercase()

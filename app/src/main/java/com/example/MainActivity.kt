@@ -460,7 +460,7 @@ private fun MainScaffoldContent(
         prefs.maghribMuezzinId,
         prefs.ishaMuezzinId
     ) {
-        PrayerType.entries.forEach { type ->
+        PrayerType.entries.filter { it.isObligatory }.forEach { type ->
             AdhanForegroundService.ensureAllChannels(context, prefs.muezzinIdFor(type), type)
         }
         com.example.receiver.PrayerReminderReceiver.ensureChannel(context)
@@ -483,13 +483,13 @@ private fun MainScaffoldContent(
 
     val triggerAdhanPreview = {
         requestNotificationsIfNeeded()
-        val nextType = schedule.nextPrayer?.type ?: PrayerType.FAJR
+        val nextType = schedule.nextPrayer?.type?.takeIf { it != PrayerType.SUNRISE } ?: PrayerType.FAJR
         AdhanForegroundService.startPreview(context, nextType, prefs.muezzinIdFor(nextType), prefs.appLanguage)
     }
 
     val triggerBackgroundAdhanTest = {
         requestNotificationsIfNeeded()
-        val nextType = schedule.nextPrayer?.type ?: PrayerType.FAJR
+        val nextType = schedule.nextPrayer?.type?.takeIf { it != PrayerType.SUNRISE } ?: PrayerType.FAJR
         com.example.service.AlarmScheduler.scheduleTestAdhanInSeconds(
             context = context,
             prayerType = nextType,

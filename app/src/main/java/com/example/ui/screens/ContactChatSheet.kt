@@ -324,7 +324,7 @@ fun ContactChatSheet(
     }
 
     val sendMessage = {
-        val trimmed = inputText.trim()
+        val trimmed = SupportChatRepository.sanitizeSupportText(inputText)
         val media = pendingMediaPath
         val kind = pendingMediaKind
         val uid = currentUser?.uid
@@ -945,7 +945,10 @@ fun ContactChatSheet(
                 }
             } else {
                 // Composer bar
-                val canSend = !isSending && (inputText.isNotBlank() || pendingMediaPath != null)
+                val canSend = !isSending && (
+                    SupportChatRepository.sanitizeSupportText(inputText).isNotEmpty() ||
+                        pendingMediaPath != null
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -970,7 +973,17 @@ fun ContactChatSheet(
 
                     OutlinedTextField(
                         value = inputText,
-                        onValueChange = { if (it.length <= 1000) inputText = it },
+                        onValueChange = { next ->
+                            if (next.length <= 1000) {
+                                inputText = if (next.isNotEmpty() &&
+                                    SupportChatRepository.sanitizeSupportText(next).isEmpty()
+                                ) {
+                                    ""
+                                } else {
+                                    next
+                                }
+                            }
+                        },
                         placeholder = {
                             Text(
                                 text = tr("اكتب رسالتك هنا...", "Write your message..."),

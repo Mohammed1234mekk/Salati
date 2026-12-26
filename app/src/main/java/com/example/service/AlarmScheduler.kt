@@ -27,6 +27,7 @@ object AlarmScheduler {
     const val REMINDER_PRE_ADHAN_15 = "pre_adhan_15"
     const val REMINDER_IQAMA_10 = "iqama_10"
     const val REMINDER_CHECK_IN_40 = "check_in_40"
+    const val REMINDER_SUNRISE = "sunrise_message"
 
     const val ACTION_DAILY_REFRESH = "com.example.salati.ACTION_DAILY_REFRESH"
 
@@ -56,6 +57,10 @@ object AlarmScheduler {
         lang: AppLanguage,
         delaySeconds: Int = 10
     ) {
+        if (prayerType == PrayerType.SUNRISE) {
+            PrayerReminderReceiver.showSunriseNotification(context, lang)
+            return
+        }
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val triggerAt = System.currentTimeMillis() + (delaySeconds.coerceAtLeast(3) * 1000L)
         val intent = Intent(context, AdhanAlarmReceiver::class.java).apply {
@@ -142,11 +147,30 @@ object AlarmScheduler {
             val checkInPending = createReminderPendingIntent(context, type, REMINDER_CHECK_IN_40, prefs.appLanguage)
             alarmManager.cancel(checkInPending)
 
+            val sunriseMsgPending = createReminderPendingIntent(context, type, REMINDER_SUNRISE, prefs.appLanguage)
+            alarmManager.cancel(sunriseMsgPending)
+
             val todayTime = today.times[type] ?: 0L
             val tomorrowTime = tomorrow.times[type] ?: 0L
 
-            // 1. Main Adhan Alarm
-            if (prefs.isAlertEnabled(type)) {
+            // 1. Sunrise sends a message notification only; obligatory prayers play Adhan.
+            if (type == PrayerType.SUNRISE) {
+                val sunriseTrigger = when {
+                    todayTime > now + 2_000L -> todayTime
+                    tomorrowTime > now + 2_000L -> tomorrowTime
+                    else -> 0L
+                }
+                if (sunriseTrigger > 0L) {
+                    scheduleExactOrFallback(
+                        alarmManager = alarmManager,
+                        triggerAt = sunriseTrigger,
+                        pending = sunriseMsgPending,
+                        showPending = showPending,
+                        useAlarmClock = false,
+                        tag = "SUNRISE_MESSAGE"
+                    )
+                }
+            } else if (prefs.isAlertEnabled(type)) {
                 val adhanTrigger = when {
                     todayTime > now + 2_000L -> todayTime
                     tomorrowTime > now + 2_000L -> tomorrowTime
@@ -350,6 +374,7 @@ object AlarmScheduler {
         val requestCode = when (reminderKind) {
             REMINDER_PRE_ADHAN_15 -> 3000 + type.ordinal
             REMINDER_IQAMA_10 -> 4000 + type.ordinal
+            REMINDER_SUNRISE -> 4800 + type.ordinal
             else -> 4500 + type.ordinal
         }
         val intent = Intent(context, PrayerReminderReceiver::class.java).apply {

@@ -705,6 +705,7 @@ private fun NextPrayerHeroCard(
     onPreviewAdhan: () -> Unit
 ) {
     val next = schedule.nextPrayer
+    val isSunrise = next?.type == PrayerType.SUNRISE
     val lang = LocalAppLanguage.current
     Card(
         shape = RoundedCornerShape(28.dp),
@@ -753,7 +754,11 @@ private fun NextPrayerHeroCard(
                         shape = RoundedCornerShape(50.dp)
                     ) {
                         Text(
-                            text = tr(stringResource(R.string.next_prayer), "Next prayer"),
+                            text = if (isSunrise) {
+                                tr("الموعد القادم", "Next")
+                            } else {
+                                tr(stringResource(R.string.next_prayer), "Next prayer")
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = WarmGoldGlow,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -787,10 +792,17 @@ private fun NextPrayerHeroCard(
                             color = SoftCream
                         )
                         Text(
-                            text = tr(
-                                "الأذان الساعة ${next?.formattedTime ?: "--:--"}",
-                                "Adhan at ${next?.formattedTime ?: "--:--"}"
-                            ),
+                            text = if (isSunrise) {
+                                tr(
+                                    "الشروق الساعة ${next?.formattedTime ?: "--:--"}",
+                                    "Sunrise at ${next?.formattedTime ?: "--:--"}"
+                                )
+                            } else {
+                                tr(
+                                    "الأذان الساعة ${next?.formattedTime ?: "--:--"}",
+                                    "Adhan at ${next?.formattedTime ?: "--:--"}"
+                                )
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = SoftCream.copy(alpha = 0.88f)
                         )
@@ -809,10 +821,11 @@ private fun NextPrayerHeroCard(
                                 useCenter = false,
                                 style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
                             )
+                            val elapsedFraction = schedule.progressToNext.coerceIn(0f, 1f)
                             drawArc(
                                 color = WarmGoldGlow,
                                 startAngle = -90f,
-                                sweepAngle = 360f * schedule.progressToNext.coerceIn(0f, 1f),
+                                sweepAngle = 360f * elapsedFraction,
                                 useCenter = false,
                                 style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
                             )
@@ -840,31 +853,37 @@ private fun NextPrayerHeroCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = tr("المؤذن: $muezzinName", "Muezzin: $muezzinName"),
+                        text = if (isSunrise) {
+                            tr("إشعار وقت الشروق فقط", "Sunrise notification only")
+                        } else {
+                            tr("المؤذن: $muezzinName", "Muezzin: $muezzinName")
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = SoftCream.copy(alpha = 0.82f)
                     )
-                    FilledTonalButton(
-                        onClick = onPreviewAdhan,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = WarmGoldGlow,
-                            contentColor = DeepMosqueEmerald
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                        modifier = Modifier.testTag("preview_adhan_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = tr(stringResource(R.string.test_adhan), "Test Adhan"),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
-                        )
+                    if (!isSunrise) {
+                        FilledTonalButton(
+                            onClick = onPreviewAdhan,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = WarmGoldGlow,
+                                contentColor = DeepMosqueEmerald
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier.testTag("preview_adhan_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = tr(stringResource(R.string.test_adhan), "Test Adhan"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -944,7 +963,11 @@ private fun PrayerRowCard(
                 )
                 if (item.isNext) {
                     Text(
-                        text = tr("الصلاة القادمة", "Next prayer"),
+                        text = if (item.type == PrayerType.SUNRISE) {
+                            tr("الموعد القادم", "Next")
+                        } else {
+                            tr("الصلاة القادمة", "Next prayer")
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
@@ -981,21 +1004,23 @@ private fun PrayerRowCard(
                 }
             }
 
-            IconButton(
-                onClick = onToggleAlert,
-                modifier = Modifier.testTag("alert_toggle_${item.type.name.lowercase()}")
-            ) {
-                Icon(
-                    imageVector = if (item.alertEnabled) {
-                        Icons.Filled.NotificationsActive
-                    } else {
-                        Icons.Filled.NotificationsOff
-                    },
-                    contentDescription = if (item.alertEnabled) tr("كتم التنبيه", "Mute alert") else tr("تفعيل التنبيه", "Enable alert"),
-                    tint = if (item.alertEnabled) MaterialTheme.colorScheme.secondary
-                    else MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(22.dp)
-                )
+            if (item.type != PrayerType.SUNRISE) {
+                IconButton(
+                    onClick = onToggleAlert,
+                    modifier = Modifier.testTag("alert_toggle_${item.type.name.lowercase()}")
+                ) {
+                    Icon(
+                        imageVector = if (item.alertEnabled) {
+                            Icons.Filled.NotificationsActive
+                        } else {
+                            Icons.Filled.NotificationsOff
+                        },
+                        contentDescription = if (item.alertEnabled) tr("كتم التنبيه", "Mute alert") else tr("تفعيل التنبيه", "Enable alert"),
+                        tint = if (item.alertEnabled) MaterialTheme.colorScheme.secondary
+                        else MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
     }

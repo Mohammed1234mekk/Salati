@@ -299,7 +299,7 @@ service cloud.firestore {
         data.mediaKind is string && data.mediaKind in ['NONE', 'IMAGE', 'VIDEO'] &&
         (!('mediaPreviewBase64' in data) || (data.mediaPreviewBase64 is string && data.mediaPreviewBase64.size() <= 260000)) &&
         (!('mediaFileName' in data) || (data.mediaFileName is string && data.mediaFileName.size() <= 120)) &&
-        (data.text.size() > 0 || data.mediaKind != 'NONE') &&
+        (data.text.trim().size() > 0 || data.mediaKind != 'NONE') &&
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
