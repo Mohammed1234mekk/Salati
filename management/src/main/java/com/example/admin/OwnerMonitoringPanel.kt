@@ -88,6 +88,7 @@ import kotlinx.coroutines.flow.catch
 private data class AdminMonitorItem(
     val key: String,
     val isPrimaryOwner: Boolean,
+    val role: String = AdminMemberDoc.ROLE_ADMIN,
     val displayName: String,
     val email: String,
     val phone: String,
@@ -126,12 +127,14 @@ fun OwnerMonitoringPanel(
     ownerPhone: String,
     ownerPhotoUrl: String?,
     ownerUid: String = "",
+    isPrimaryOwner: Boolean = false,
     isActionBusy: Boolean,
     actionError: String?,
     initialSubTab: Int = 0,
-    onApproveRequest: (AdminRequestDoc) -> Unit,
+    onApproveRequest: (AdminRequestDoc, String) -> Unit,
     onRejectRequest: (AdminRequestDoc) -> Unit,
     onToggleAdminSuspended: (email: String, suspended: Boolean, requestUserId: String?) -> Unit,
+    onChangeAdminRole: (email: String, newRole: String, uid: String?) -> Unit = { _, _, _ -> },
     onRevokeAdmin: (email: String, reassignToUid: String?, reassignToName: String?) -> Unit = { _, _, _ -> },
     onDeleteRequest: (AdminRequestDoc) -> Unit = {},
     loadOpenThreadsCount: suspend (String?) -> Int = { 0 },
@@ -141,8 +144,8 @@ fun OwnerMonitoringPanel(
     resetErrorMsg: String? = null,
     onApprovePasswordReset: (PasswordResetRequestDoc) -> Unit = {},
     onRejectPasswordReset: (PasswordResetRequestDoc, String) -> Unit = { _, _ -> },
-    onAddApprovedEmail: (displayName: String, email: String, phone: String) -> Unit = { _, _, _ -> },
-    onEditApprovedEmail: (oldEmail: String, newEmail: String, displayName: String, phone: String) -> Unit = { _, _, _, _ -> },
+    onAddApprovedEmail: (displayName: String, email: String, phone: String, role: String) -> Unit = { _, _, _, _ -> },
+    onEditApprovedEmail: (oldEmail: String, newEmail: String, displayName: String, phone: String, role: String?) -> Unit = { _, _, _, _, _ -> },
     onDeleteApprovedEmail: (email: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -199,17 +202,27 @@ fun OwnerMonitoringPanel(
         ownerPhone,
         ownerPhotoUrl
     ) {
-        val ownerPresence = adminPresenceByEmail[ownerEmail.trim().lowercase()]
+        val ownerEmailKey = com.example.data.SupportChatRepository.PRIMARY_OWNER_EMAIL.trim().lowercase()
+        val ownerPresence = adminPresenceByEmail[ownerEmailKey]
         val ownerItem = AdminMonitorItem(
-            key = "owner_$ownerEmail",
+            key = "owner_$ownerEmailKey",
             isPrimaryOwner = true,
-            displayName = ownerDisplayName.ifBlank { ownerPresence?.displayName ?: "المالك الأساسي" },
-            email = ownerEmail,
-            phone = ownerPhone.ifBlank { ownerPresence?.phone.orEmpty() },
-            photoUrl = ownerPhotoUrl?.takeIf { it.isNotBlank() } ?: ownerPresence?.photoUrl,
+            role = "OWNER",
+            displayName = if (isPrimaryOwner) {
+                ownerDisplayName.ifBlank { ownerPresence?.displayName ?: "المالك الأساسي" }
+            } else {
+                ownerPresence?.displayName?.takeIf { it.isNotBlank() } ?: "المالك الأساسي"
+            },
+            email = ownerEmailKey,
+            phone = if (isPrimaryOwner) ownerPhone.ifBlank { ownerPresence?.phone.orEmpty() } else ownerPresence?.phone.orEmpty(),
+            photoUrl = if (isPrimaryOwner) {
+                ownerPhotoUrl?.takeIf { it.isNotBlank() } ?: ownerPresence?.photoUrl
+            } else {
+                ownerPresence?.photoUrl
+            },
             suspended = false,
             requestUserId = null,
-            effectiveUid = ownerUid.takeIf { it.isNotBlank() },
+            effectiveUid = if (isPrimaryOwner) ownerUid.takeIf { it.isNotBlank() } else ownerPresence?.userId?.takeIf { it.isNotBlank() },
             presence = ownerPresence,
             isOnline = PresenceMonitoringRepository.isEffectivelyOnline(ownerPresence, nowMillis)
         )
@@ -222,6 +235,7 @@ fun OwnerMonitoringPanel(
             AdminMonitorItem(
                 key = doc.email,
                 isPrimaryOwner = false,
+                role = doc.effectiveRole(),
                 displayName = doc.displayName.ifBlank { p?.displayName ?: doc.email.substringBefore("@") },
                 email = doc.email,
                 phone = doc.phone.ifBlank { p?.phone.orEmpty() },
@@ -499,7 +513,7 @@ fun OwnerMonitoringPanel(
                         nowMillis = nowMillis,
                         isActionBusy = isActionBusy,
                         onClick = { selectedAdminDetail = item },
-                        onRevokeClick = if (!item.isPrimaryOwner) {
+                        onRevokeClick = if (isPrimaryOwner && !item.isPrimaryOwner) {
                             {
                                 revokeCandidate = AdminRevokeCandidate(
                                     email = item.email,
@@ -584,8 +598,9 @@ fun OwnerMonitoringPanel(
                             items(filteredRequests, key = { it.userId }) { req ->
                                 ApprovalRequestCard(
                                     req = req,
+                                    isPrimaryOwner = isPrimaryOwner,
                                     isBusy = isActionBusy,
-                                    onApprove = { onApproveRequest(req) },
+                                    onApprove = { role -> onApproveRequest(req, role) },
                                     onReject = { onRejectRequest(req) },
                                     onSuspend = {
                                         onToggleAdminSuspended(req.email, true, req.userId)
@@ -703,6 +718,7 @@ fun OwnerMonitoringPanel(
             4 -> OwnerAdminEmailsPanel(
                 cloudAdmins = cloudAdmins,
                 isActionBusy = isActionBusy,
+                isPrimaryOwner = isPrimaryOwner,
                 onAddEmail = onAddApprovedEmail,
                 onEditEmail = onEditApprovedEmail,
                 onDeleteEmail = { email ->
@@ -747,8 +763,10 @@ fun OwnerMonitoringPanel(
                             text = when {
                                 fresh.isPrimaryOwner -> "المالك الأساسي (Owner)"
                                 fresh.suspended -> "حساب موقوف (Suspended)"
-                                fresh.isOnline -> "متصل الآن (Online)"
-                                else -> "غير متصل (Offline)"
+                                fresh.role == AdminMemberDoc.ROLE_MANAGER && fresh.isOnline -> "مدير · متصل الآن"
+                                fresh.role == AdminMemberDoc.ROLE_MANAGER -> "مدير · غير متصل"
+                                fresh.isOnline -> "مشرف · متصل الآن"
+                                else -> "مشرف · غير متصل"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = when {
@@ -764,6 +782,14 @@ fun OwnerMonitoringPanel(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DetailRow("البريد الإلكتروني", fresh.email)
                     DetailRow("رقم الهاتف", fresh.phone.ifBlank { "غير مسجل" })
+                    DetailRow(
+                        "الصلاحية",
+                        when {
+                            fresh.isPrimaryOwner -> "المالك الأساسي"
+                            fresh.role == AdminMemberDoc.ROLE_MANAGER -> "مدير"
+                            else -> "مشرف (عادي)"
+                        }
+                    )
                     HorizontalDivider()
                     val onlineSinceMs = fresh.presence?.onlineSince?.toDate()?.time
                     val offlineSinceMs = fresh.presence?.offlineSince?.toDate()?.time
@@ -780,13 +806,42 @@ fun OwnerMonitoringPanel(
                     }
                     DetailRow("آخر ظهور", PresenceMonitoringRepository.formatLastSeenAr(lastSeenMs, nowMillis))
                     DetailRow("آخر نشاط", PresenceMonitoringRepository.formatDateTimeAr(lastActiveMs))
+
+                    if (isPrimaryOwner && !fresh.isPrimaryOwner) {
+                        HorizontalDivider()
+                        val targetRole = if (fresh.role == AdminMemberDoc.ROLE_MANAGER) {
+                            AdminMemberDoc.ROLE_ADMIN
+                        } else {
+                            AdminMemberDoc.ROLE_MANAGER
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onChangeAdminRole(fresh.email, targetRole, fresh.effectiveUid)
+                                selectedAdminDetail = null
+                            },
+                            enabled = !isActionBusy,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_detail_toggle_role_button")
+                        ) {
+                            Text(
+                                text = if (targetRole == AdminMemberDoc.ROLE_MANAGER) {
+                                    "ترقية إلى مدير"
+                                } else {
+                                    "تحويل إلى مشرف عادي"
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             },
             dismissButton = {
                 TextButton(onClick = { selectedAdminDetail = null }) { Text("إغلاق") }
             },
             confirmButton = {
-                if (!fresh.isPrimaryOwner) {
+                if (isPrimaryOwner && !fresh.isPrimaryOwner) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
@@ -1024,11 +1079,13 @@ private fun AdminPresenceCard(
                     val badgeText = when {
                         item.isPrimaryOwner -> "المالك"
                         item.suspended -> "موقوف"
-                        else -> "معتمد"
+                        item.role == AdminMemberDoc.ROLE_MANAGER -> "مدير"
+                        else -> "مشرف"
                     }
                     val badgeColor = when {
                         item.isPrimaryOwner -> WarmGoldGlow
                         item.suspended -> MaterialTheme.colorScheme.error
+                        item.role == AdminMemberDoc.ROLE_MANAGER -> WarmGoldGlow
                         else -> VerifiedBlue
                     }
                     Surface(
@@ -1110,8 +1167,9 @@ private fun AdminPresenceCard(
 @Composable
 private fun ApprovalRequestCard(
     req: AdminRequestDoc,
+    isPrimaryOwner: Boolean = false,
     isBusy: Boolean,
-    onApprove: () -> Unit,
+    onApprove: (role: String) -> Unit,
     onReject: () -> Unit,
     onSuspend: () -> Unit,
     onReactivate: () -> Unit,
@@ -1181,21 +1239,44 @@ private fun ApprovalRequestCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 when (status) {
-                    "PENDING", "REJECTED" -> {
-                        Button(
-                            onClick = onApprove,
-                            enabled = !isBusy,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("monitor_approve_${req.userId}")
-                        ) {
-                            Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("موافقة", fontWeight = FontWeight.Bold)
-                        }
-                        if (status == "PENDING") {
+                    "PENDING" -> {
+                        if (isPrimaryOwner) {
+                            Button(
+                                onClick = { onApprove(AdminMemberDoc.ROLE_ADMIN) },
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("monitor_approve_${req.userId}")
+                            ) {
+                                Text("قبول مشرف", fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { onApprove(AdminMemberDoc.ROLE_MANAGER) },
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("monitor_approve_manager_${req.userId}")
+                            ) {
+                                Text("قبول مدير", color = WarmGoldGlow, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        } else {
+                            Button(
+                                onClick = { onApprove(AdminMemberDoc.ROLE_ADMIN) },
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("monitor_approve_${req.userId}")
+                            ) {
+                                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("قبول كمشرف", fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
                             OutlinedButton(
                                 onClick = onReject,
                                 enabled = !isBusy,
@@ -1211,7 +1292,33 @@ private fun ApprovalRequestCard(
                             }
                         }
                     }
-                    "APPROVED" -> {
+                    "REJECTED" -> if (isPrimaryOwner) {
+                        Button(
+                            onClick = { onApprove(AdminMemberDoc.ROLE_ADMIN) },
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("monitor_approve_${req.userId}")
+                        ) {
+                            Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("قبول مشرف", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { onApprove(AdminMemberDoc.ROLE_MANAGER) },
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("monitor_approve_manager_${req.userId}")
+                        ) {
+                            Text("قبول مدير", color = WarmGoldGlow, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                    "APPROVED" -> if (isPrimaryOwner) {
                         OutlinedButton(
                             onClick = onSuspend,
                             enabled = !isBusy,
@@ -1240,7 +1347,7 @@ private fun ApprovalRequestCard(
                             Text("إزالة الأدمن", fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
-                    "SUSPENDED" -> {
+                    "SUSPENDED" -> if (isPrimaryOwner) {
                         Button(
                             onClick = onReactivate,
                             enabled = !isBusy,
@@ -1272,7 +1379,40 @@ private fun ApprovalRequestCard(
                     }
                 }
             }
-            if (status == "PENDING" || status == "REJECTED") {
+            if (isPrimaryOwner && status == "PENDING") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onReject,
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("monitor_reject_${req.userId}")
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("رفض", color = MaterialTheme.colorScheme.error)
+                    }
+                    OutlinedButton(
+                        onClick = onDelete,
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("monitor_delete_${req.userId}")
+                    ) {
+                        Icon(Icons.Filled.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("حذف الطلب", maxLines = 1)
+                    }
+                }
+            } else if (isPrimaryOwner && status == "REJECTED") {
                 OutlinedButton(
                     onClick = onDelete,
                     enabled = !isBusy,

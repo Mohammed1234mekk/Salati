@@ -356,7 +356,7 @@ fun PrayersScreen(
             // Live Server Maintenance or Broadcast Announcement Banners
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AnimatedVisibility(visible = serverConfig.isMaintenanceMode) {
+                    AnimatedVisibility(visible = serverConfig.maintenanceV2Enabled) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
                             shape = RoundedCornerShape(16.dp),
@@ -376,7 +376,7 @@ fun PrayersScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(
-                                    text = serverConfig.maintenanceMessage.ifBlank {
+                                    text = serverConfig.maintenanceV2Message.ifBlank {
                                         tr("التطبيق قيد تحديث سريع الآن.", "The app is undergoing a quick update.")
                                     },
                                     style = MaterialTheme.typography.bodySmall,

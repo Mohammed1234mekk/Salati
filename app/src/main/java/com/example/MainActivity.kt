@@ -1,7 +1,9 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -47,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Explore
@@ -311,7 +314,7 @@ private fun MainScaffoldContent(
                 maintenanceScope.launch {
                     serverRepo.fetchConfigFromServer().onSuccess { fresh ->
                         serverConfig = fresh
-                        if (!fresh.isMaintenanceMode) {
+                        if (!fresh.maintenanceV2Enabled) {
                             adminBypassMaintenance = false
                         }
                     }
@@ -326,7 +329,7 @@ private fun MainScaffoldContent(
             ?.catch { }
             ?.collect { config ->
                 serverConfig = config
-                if (!config.isMaintenanceMode) {
+                if (!config.maintenanceV2Enabled) {
                     adminBypassMaintenance = false
                 }
             }
@@ -803,10 +806,39 @@ private fun MainScaffoldContent(
         }
     }
 
-    // Full-screen live Maintenance Mode enforcement driven by /appConfig/serverStatus
-    if (serverConfig.isMaintenanceMode && !(isVerifiedAdmin && adminBypassMaintenance)) {
+    // Full-screen live Force Update enforcement driven by /appConfig/serverStatus.minAppVersionCode
+    val requiresForceUpdate = serverConfig.minAppVersionCode > BuildConfig.VERSION_CODE
+    if (requiresForceUpdate) {
+        ForceUpdateOverlay(
+            message = serverConfig.forceUpdateMessage.ifBlank {
+                tr(
+                    "تم إيقاف هذا الإصدار من صلاتي (${BuildConfig.VERSION_NAME}). يرجى التحديث إلى أحدث إصدار للمتابعة.",
+                    "This version of Salati (${BuildConfig.VERSION_NAME}) is no longer supported. Please update to the latest release to continue."
+                )
+            },
+            updateUrl = serverConfig.forceUpdateUrl.takeIf { it.startsWith("https://") },
+            isChecking = isRecheckingMaintenance,
+            onUpdateClick = { url ->
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+            },
+            onRetry = {
+                if (!isRecheckingMaintenance && serverRepo != null) {
+                    isRecheckingMaintenance = true
+                    maintenanceScope.launch {
+                        serverRepo.fetchConfigFromServer().onSuccess { fresh ->
+                            serverConfig = fresh
+                        }
+                        isRecheckingMaintenance = false
+                    }
+                }
+            }
+        )
+    } else if (serverConfig.maintenanceV2Enabled && !(isVerifiedAdmin && adminBypassMaintenance)) {
+        // Full-screen live Maintenance Mode enforcement (V2 flag so legacy pre-V1.0.0(Beta) builds can be stopped separately)
         MaintenanceModeOverlay(
-            message = serverConfig.maintenanceMessage.ifBlank {
+            message = serverConfig.maintenanceV2Message.ifBlank {
                 tr(
                     "التطبيق قيد تحديث وصيانة سريعة الآن، سنعود خلال لحظات إن شاء الله.",
                     "The app is currently undergoing quick maintenance. Please check back shortly."
@@ -821,7 +853,7 @@ private fun MainScaffoldContent(
                         serverRepo.fetchConfigFromServer()
                             .onSuccess { fresh ->
                                 serverConfig = fresh
-                                if (!fresh.isMaintenanceMode) {
+                                if (!fresh.maintenanceV2Enabled) {
                                     adminBypassMaintenance = false
                                 }
                             }
@@ -966,6 +998,131 @@ private fun MaintenanceModeOverlay(
                         ) {
                             Text(
                                 text = tr("دخول مؤقت (إدارة)", "Admin Preview Bypass"),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForceUpdateOverlay(
+    message: String,
+    updateUrl: String?,
+    isChecking: Boolean,
+    onUpdateClick: (String) -> Unit,
+    onRetry: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("force_update_overlay"),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 4.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 460.dp)
+                    .border(
+                        1.dp,
+                        WarmGoldGlow.copy(alpha = 0.6f),
+                        RoundedCornerShape(28.dp)
+                    )
+            ) {
+                Column(
+                    modifier = Modifier.padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = WarmGoldGlow.copy(alpha = 0.16f),
+                        modifier = Modifier.size(76.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.SystemUpdate,
+                                contentDescription = tr("يلزم تحديث التطبيق", "Update required"),
+                                tint = WarmGoldGlow,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = tr("تم إيقاف هذا الإصدار", "Update Required"),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(Modifier.height(4.dp))
+
+                    if (!updateUrl.isNullOrBlank()) {
+                        Button(
+                            onClick = { onUpdateClick(updateUrl) },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("force_update_now_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                text = tr("تحديث الآن", "Update Now"),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onRetry,
+                        enabled = !isChecking,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("force_update_retry_button")
+                    ) {
+                        if (isChecking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                text = tr("إعادة التحقق", "Check again"),
                                 fontWeight = FontWeight.SemiBold
                             )
                         }

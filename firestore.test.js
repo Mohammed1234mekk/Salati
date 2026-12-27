@@ -394,6 +394,34 @@ test("Server config (appConfig/serverStatus) is publicly readable and strictly a
   // Verified admin can create and update serverStatus
   await assertSucceeds(ownerDb.collection("appConfig").doc("serverStatus").set(validConfig(ADMIN_UID)));
 
+  // Verified admin can also write legacy-block + V2 maintenance + force-update version fields
+  await assertSucceeds(
+    ownerDb.collection("appConfig").doc("serverStatus").set({
+      ...validConfig(ADMIN_UID),
+      isMaintenanceMode: true,
+      maintenanceV2Enabled: false,
+      maintenanceV2Message: "",
+      minAppVersionCode: 2,
+      minManagementVersionCode: 1,
+      forceUpdateMessage: "يرجى التحديث إلى V1.0.0(Beta)",
+      forceUpdateUrl: "https://example.com/releases/latest",
+    })
+  );
+
+  // Invalid force-update values are rejected
+  await assertFails(
+    ownerDb.collection("appConfig").doc("serverStatus").set({
+      ...validConfig(ADMIN_UID),
+      minAppVersionCode: -1,
+    })
+  );
+  await assertFails(
+    ownerDb.collection("appConfig").doc("serverStatus").set({
+      ...validConfig(ADMIN_UID),
+      forceUpdateUrl: "http://insecure.example.com/apk",
+    })
+  );
+
   // Anyone can read serverStatus
   await assertSucceeds(anonDb.collection("appConfig").doc("serverStatus").get());
   await assertSucceeds(aliceDb.collection("appConfig").doc("serverStatus").get());
@@ -1660,3 +1688,273 @@ test("adminProfiles allows self read/write for verified admins & Owner, denies o
     throw new Error("Expected removed admin profile to be deleted");
   }
 });
+
+test("3-tier roles: OWNER controls roles/removals, MANAGER adds ADMIN only and monitors, ADMIN cannot add anyone", async () => {
+  const now = new Date(Date.now() - 5000);
+  const MANAGER_UID = "manager_uid_1";
+  const MANAGER_EMAIL = "manager.one@gmail.com";
+  const MANAGER2_EMAIL = "manager.two@gmail.com";
+  const SUPERVISOR_UID = "supervisor_uid_1";
+  const SUPERVISOR_EMAIL = "supervisor.one@gmail.com";
+  const NEW_SUPERVISOR_EMAIL = "supervisor.two@gmail.com";
+  const NEW_MANAGER_EMAIL = "manager.illegal@gmail.com";
+  const APPLICANT_UID = "applicant_uid_1";
+  const APPLICANT_EMAIL = "applicant.one@gmail.com";
+  const REJECTED_UID = "rejected_uid_1";
+  const REJECTED_EMAIL = "rejected.one@gmail.com";
+  const fakeHash = "a".repeat(64);
+  const fakeHash2 = "b".repeat(64);
+
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const managerDb = testEnv.authenticatedContext(MANAGER_UID, { email: MANAGER_EMAIL, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(SUPERVISOR_UID, { email: SUPERVISOR_EMAIL, email_verified: true }).firestore();
+  const applicantDb = testEnv.authenticatedContext(APPLICANT_UID, { email: APPLICANT_EMAIL, email_verified: true }).firestore();
+  const rejectedDb = testEnv.authenticatedContext(REJECTED_UID, { email: REJECTED_EMAIL, email_verified: true }).firestore();
+
+  // Owner creates Manager, second Manager, and Supervisor
+  await assertSucceeds(ownerDb.collection("admins").doc(MANAGER_EMAIL).set({
+    email: MANAGER_EMAIL,
+    displayName: "المدير الأول",
+    phone: "+201000000001",
+    role: "MANAGER",
+    suspended: false,
+    addedByUid: ADMIN_UID,
+    createdAt: now,
+    updatedAt: now,
+  }));
+  await assertSucceeds(ownerDb.collection("admins").doc(MANAGER2_EMAIL).set({
+    email: MANAGER2_EMAIL,
+    displayName: "المدير الثاني",
+    phone: "+201000000002",
+    role: "MANAGER",
+    suspended: false,
+    addedByUid: ADMIN_UID,
+    createdAt: now,
+    updatedAt: now,
+  }));
+  await assertSucceeds(ownerDb.collection("admins").doc(SUPERVISOR_EMAIL).set({
+    email: SUPERVISOR_EMAIL,
+    displayName: "المشرف الأول",
+    phone: "+201000000003",
+    role: "ADMIN",
+    suspended: false,
+    addedByUid: ADMIN_UID,
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  // Applicants submit PENDING requests
+  await assertSucceeds(applicantDb.collection("adminRequests").doc(APPLICANT_UID).set({
+    userId: APPLICANT_UID,
+    email: APPLICANT_EMAIL,
+    displayName: "متقدم جديد",
+    phone: "+201000000010",
+    status: "PENDING",
+    createdAt: now,
+    updatedAt: now,
+  }));
+  await assertSucceeds(rejectedDb.collection("adminRequests").doc(REJECTED_UID).set({
+    userId: REJECTED_UID,
+    email: REJECTED_EMAIL,
+    displayName: "متقدم مرفوض",
+    phone: "+201000000011",
+    status: "PENDING",
+    createdAt: now,
+    updatedAt: now,
+  }));
+  await assertSucceeds(ownerDb.collection("adminRequests").doc(REJECTED_UID).update({
+    status: "REJECTED",
+    updatedAt: new Date(Date.now() - 1000),
+  }));
+
+  // MANAGER CAN read monitoring collections
+  await assertSucceeds(managerDb.collection("admins").get());
+  await assertSucceeds(managerDb.collection("adminRequests").get());
+  await assertSucceeds(managerDb.collection("adminProfiles").get());
+  await assertSucceeds(managerDb.collection("userDirectory").get());
+  await assertSucceeds(managerDb.collection("securityAuditLogs").get());
+
+  // MANAGER CAN add a normal ADMIN supervisor (active)
+  await assertSucceeds(managerDb.collection("admins").doc(NEW_SUPERVISOR_EMAIL).set({
+    email: NEW_SUPERVISOR_EMAIL,
+    displayName: "مشرف جديد",
+    phone: "+201000000020",
+    role: "ADMIN",
+    suspended: false,
+    addedByUid: MANAGER_UID,
+    createdAt: now,
+    updatedAt: now,
+  }));
+  await assertSucceeds(managerDb.collection("approvedAdminEmails").doc(fakeHash).set({
+    active: true,
+    updatedAt: now,
+  }));
+
+  // MANAGER CAN edit normal ADMIN metadata (name/phone) without touching role/suspended
+  await assertSucceeds(managerDb.collection("admins").doc(SUPERVISOR_EMAIL).update({
+    displayName: "المشرف الأول المحدث",
+    updatedAt: new Date(Date.now() - 1000),
+  }));
+
+  // MANAGER CAN approve a PENDING request and grant ADMIN badge
+  await assertSucceeds(managerDb.collection("adminRequests").doc(APPLICANT_UID).update({
+    status: "APPROVED",
+    updatedAt: new Date(Date.now() - 1000),
+  }));
+  await assertSucceeds(managerDb.collection("verifiedAdmins").doc(APPLICANT_UID).set({
+    userId: APPLICANT_UID,
+    role: "ADMIN",
+    updatedAt: now,
+  }));
+
+  // MANAGER CAN update prayerOverrides and write MANAGER audit log
+  await assertSucceeds(managerDb.collection("appConfig").doc("prayerOverrides").set({
+    fajrOffsetMin: 2,
+    sunriseOffsetMin: 0,
+    dhuhrOffsetMin: 0,
+    asrOffsetMin: 0,
+    maghribOffsetMin: 0,
+    ishaOffsetMin: 0,
+    fajrFixedTime: "",
+    sunriseFixedTime: "",
+    dhuhrFixedTime: "",
+    asrFixedTime: "",
+    maghribFixedTime: "",
+    ishaFixedTime: "",
+    hijriDayOffset: 0,
+    gregorianDayOffset: 0,
+    updatedByUid: MANAGER_UID,
+    updatedByEmail: MANAGER_EMAIL,
+    updatedAt: now,
+  }));
+  await assertSucceeds(managerDb.collection("securityAuditLogs").doc("log_mgr_ok_1").set({
+    action: "PRAYER_SETTINGS_UPDATED",
+    requestId: "cfg_" + "1".repeat(20),
+    targetEmail: MANAGER_EMAIL,
+    targetName: "إعدادات المواقيت",
+    actorUid: MANAGER_UID,
+    actorEmail: MANAGER_EMAIL,
+    actorRole: "MANAGER",
+    details: "تحديث من المدير",
+    createdAt: now,
+  }));
+
+  // MANAGER CANNOT create a MANAGER or suspended ADMIN
+  await assertFails(managerDb.collection("admins").doc(NEW_MANAGER_EMAIL).set({
+    email: NEW_MANAGER_EMAIL,
+    displayName: "مدير غير مصرح",
+    phone: "+201000000030",
+    role: "MANAGER",
+    suspended: false,
+    addedByUid: MANAGER_UID,
+    createdAt: now,
+    updatedAt: now,
+  }));
+  await assertFails(managerDb.collection("approvedAdminEmails").doc(fakeHash2).set({
+    active: false,
+    updatedAt: now,
+  }));
+
+  // MANAGER CANNOT promote ADMIN to MANAGER, edit another MANAGER, or suspend anyone
+  await assertFails(managerDb.collection("admins").doc(SUPERVISOR_EMAIL).update({
+    role: "MANAGER",
+    updatedAt: new Date(Date.now() - 500),
+  }));
+  await assertFails(managerDb.collection("admins").doc(SUPERVISOR_EMAIL).update({
+    suspended: true,
+    updatedAt: new Date(Date.now() - 500),
+  }));
+  await assertFails(managerDb.collection("admins").doc(MANAGER2_EMAIL).update({
+    displayName: "محاولة تعديل مدير",
+    updatedAt: new Date(Date.now() - 500),
+  }));
+  await assertFails(managerDb.collection("admins").doc(MANAGER2_EMAIL).update({
+    role: "ADMIN",
+    updatedAt: new Date(Date.now() - 500),
+  }));
+
+  // MANAGER CANNOT delete any admin, manager, approved email, request, or verified badge
+  await assertFails(managerDb.collection("admins").doc(SUPERVISOR_EMAIL).delete());
+  await assertFails(managerDb.collection("admins").doc(MANAGER2_EMAIL).delete());
+  await assertFails(managerDb.collection("approvedAdminEmails").doc(fakeHash).delete());
+  await assertFails(managerDb.collection("adminRequests").doc(REJECTED_UID).delete());
+  await assertFails(managerDb.collection("verifiedAdmins").doc(APPLICANT_UID).delete());
+
+  // MANAGER CANNOT re-approve a REJECTED request, grant MANAGER badge, or spoof OWNER audit log
+  await assertFails(managerDb.collection("adminRequests").doc(REJECTED_UID).update({
+    status: "APPROVED",
+    updatedAt: new Date(Date.now() - 500),
+  }));
+  await assertFails(managerDb.collection("verifiedAdmins").doc(APPLICANT_UID).set({
+    userId: APPLICANT_UID,
+    role: "MANAGER",
+    updatedAt: now,
+  }));
+  await assertFails(managerDb.collection("securityAuditLogs").doc("log_mgr_spoof_1").set({
+    action: "PRAYER_SETTINGS_UPDATED",
+    requestId: "cfg_" + "2".repeat(20),
+    targetEmail: MANAGER_EMAIL,
+    targetName: "تزوير",
+    actorUid: MANAGER_UID,
+    actorEmail: MANAGER_EMAIL,
+    actorRole: "OWNER",
+    details: "تزوير الدور",
+    createdAt: now,
+  }));
+  await assertFails(managerDb.collection("securityAuditLogs").doc("log_mgr_revoke_1").set({
+    action: "ADMIN_ROLE_CHANGED",
+    requestId: "rev_" + "3".repeat(20),
+    targetEmail: SUPERVISOR_EMAIL,
+    targetName: "مشرف",
+    actorUid: MANAGER_UID,
+    actorEmail: MANAGER_EMAIL,
+    actorRole: "MANAGER",
+    details: "غير مصرح",
+    createdAt: now,
+  }));
+
+  // Regular ADMIN CANNOT list monitoring collections or add anyone
+  await assertFails(adminDb.collection("admins").get());
+  await assertFails(adminDb.collection("adminRequests").get());
+  await assertFails(adminDb.collection("adminProfiles").get());
+  await assertFails(adminDb.collection("userDirectory").get());
+  await assertFails(adminDb.collection("securityAuditLogs").get());
+  await assertFails(adminDb.collection("admins").doc("illegal.admin@gmail.com").set({
+    email: "illegal.admin@gmail.com",
+    displayName: "غير مصرح",
+    phone: "+201000000099",
+    role: "ADMIN",
+    suspended: false,
+    addedByUid: SUPERVISOR_UID,
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  // OWNER CAN change roles, suspend, and delete both Supervisor and Manager
+  await assertSucceeds(ownerDb.collection("admins").doc(SUPERVISOR_EMAIL).update({
+    role: "MANAGER",
+    updatedAt: new Date(Date.now() - 400),
+  }));
+  await assertSucceeds(ownerDb.collection("verifiedAdmins").doc(APPLICANT_UID).set({
+    userId: APPLICANT_UID,
+    role: "MANAGER",
+    updatedAt: now,
+  }));
+  await assertSucceeds(ownerDb.collection("securityAuditLogs").doc("log_owner_role_1").set({
+    action: "ADMIN_ROLE_CHANGED",
+    requestId: "rev_" + "4".repeat(20),
+    targetEmail: SUPERVISOR_EMAIL,
+    targetName: "المشرف الأول",
+    actorUid: ADMIN_UID,
+    actorEmail: ADMIN_EMAIL,
+    actorRole: "OWNER",
+    details: "ترقية إلى مدير",
+    createdAt: now,
+  }));
+  await assertSucceeds(ownerDb.collection("admins").doc(MANAGER2_EMAIL).delete());
+  await assertSucceeds(ownerDb.collection("admins").doc(SUPERVISOR_EMAIL).delete());
+  await assertSucceeds(ownerDb.collection("adminRequests").doc(REJECTED_UID).delete());
+  await assertSucceeds(ownerDb.collection("approvedAdminEmails").doc(fakeHash).delete());
+  await assertSucceeds(ownerDb.collection("verifiedAdmins").doc(APPLICANT_UID).delete());
+});
+

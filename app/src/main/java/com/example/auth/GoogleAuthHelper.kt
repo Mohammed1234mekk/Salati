@@ -24,10 +24,19 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.unit.dp
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -66,14 +75,23 @@ fun mapFirebaseAuthError(error: Throwable, isEnglish: Boolean): String {
         "ERROR_TOO_MANY_REQUESTS" ->
             if (isEnglish) "Too many attempts. Please try again later." else "محاولات كثيرة، يرجى المحاولة لاحقاً."
         "ERROR_OPERATION_NOT_ALLOWED" ->
-            if (isEnglish) "Email/Password sign-in is not enabled yet in Firebase Console."
-            else "طريقة الدخول بالبريد وكلمة المرور غير مفعّلة بعد في إعدادات Firebase."
-        "ERROR_NETWORK_REQUEST_FAILED" ->
+            if (isEnglish) "This sign-in method is not enabled yet in Firebase Console."
+            else "طريقة تسجيل الدخول هذه غير مفعّلة بعد في إعدادات Firebase."
+        "ERROR_NETWORK_REQUEST_FAILED", "ERROR_WEB_NETWORK_REQUEST_FAILED" ->
             if (isEnglish) "Network error. Check your internet connection."
             else "خطأ في الاتصال بالإنترنت، تحقق من الشبكة وحاول مرة أخرى."
         "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
-            if (isEnglish) "This email is already linked to another sign-in method."
-            else "هذا البريد الإلكتروني مسجّل بالفعل بطريقة دخول أخرى (مثل البريد وكلمة المرور)."
+            if (isEnglish) "This email is already registered with another sign-in method. Please sign in using that method."
+            else "هذا البريد الإلكتروني مسجّل بالفعل بطريقة دخول أخرى (مثل Google أو البريد وكلمة المرور). استخدم نفس الطريقة الأولى."
+        "ERROR_WEB_CONTEXT_CANCELED" ->
+            if (isEnglish) "Sign-in was cancelled."
+            else "تم إلغاء تسجيل الدخول."
+        "ERROR_WEB_CONTEXT_ALREADY_PRESENTED" ->
+            if (isEnglish) "A sign-in window is already open. Please finish or close it."
+            else "توجد نافذة تسجيل دخول مفتوحة بالفعل، أكملها أو أغلقها ثم حاول مجدداً."
+        "ERROR_WEB_INTERNAL_ERROR" ->
+            if (isEnglish) "Browser sign-in failed. Please try again."
+            else "تعذّر إكمال تسجيل الدخول عبر المتصفح، يرجى المحاولة مجدداً."
         "ERROR_INVALID_USER_TOKEN", "ERROR_USER_TOKEN_EXPIRED" ->
             if (isEnglish) "Session expired. Please sign in again."
             else "انتهت صلاحية الجلسة، يرجى تسجيل الدخول مرة أخرى."
@@ -377,6 +395,127 @@ fun signOutGoogle(
             } finally {
                 Firebase.auth.signOut()
                 onComplete()
+            }
+        }
+    }
+}
+
+val GitHubLogoVector: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "GitHubMark",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(Color.Black),
+            pathFillType = PathFillType.EvenOdd,
+            strokeLineCap = StrokeCap.Butt,
+            strokeLineJoin = StrokeJoin.Miter
+        ) {
+            // Standard GitHub Octocat mark path (24x24 viewport)
+            moveTo(12f, 2f)
+            curveTo(6.477f, 2f, 2f, 6.484f, 2f, 12.017f)
+            curveTo(2f, 16.442f, 4.865f, 20.197f, 8.839f, 21.521f)
+            curveTo(9.339f, 21.613f, 9.521f, 21.304f, 9.521f, 21.038f)
+            curveTo(9.521f, 20.8f, 9.513f, 20.17f, 9.508f, 19.334f)
+            curveTo(6.726f, 19.939f, 6.139f, 17.992f, 6.139f, 17.992f)
+            curveTo(5.684f, 16.837f, 5.028f, 16.529f, 5.028f, 16.529f)
+            curveTo(4.12f, 15.908f, 5.097f, 15.921f, 5.097f, 15.921f)
+            curveTo(6.101f, 15.992f, 6.629f, 16.952f, 6.629f, 16.952f)
+            curveTo(7.521f, 18.481f, 8.97f, 18.04f, 9.541f, 17.783f)
+            curveTo(9.631f, 17.137f, 9.89f, 16.696f, 10.176f, 16.446f)
+            curveTo(7.954f, 16.193f, 5.62f, 15.335f, 5.62f, 11.503f)
+            curveTo(5.62f, 10.411f, 6.01f, 9.518f, 6.649f, 8.819f)
+            curveTo(6.546f, 8.566f, 6.203f, 7.549f, 6.747f, 6.171f)
+            curveTo(6.747f, 6.171f, 7.586f, 5.902f, 9.497f, 7.196f)
+            curveTo(10.295f, 6.974f, 11.15f, 6.863f, 12f, 6.859f)
+            curveTo(12.85f, 6.863f, 13.705f, 6.974f, 14.505f, 7.196f)
+            curveTo(16.414f, 5.902f, 17.251f, 6.171f, 17.251f, 6.171f)
+            curveTo(17.797f, 7.549f, 17.454f, 8.566f, 17.351f, 8.819f)
+            curveTo(17.992f, 9.518f, 18.379f, 10.411f, 18.379f, 11.503f)
+            curveTo(18.379f, 15.344f, 16.041f, 16.19f, 13.813f, 16.438f)
+            curveTo(14.172f, 16.747f, 14.491f, 17.358f, 14.491f, 18.293f)
+            curveTo(14.491f, 19.633f, 14.479f, 20.714f, 14.479f, 21.038f)
+            curveTo(14.479f, 21.307f, 14.659f, 21.618f, 15.166f, 21.52f)
+            curveTo(19.138f, 20.194f, 22f, 16.44f, 22f, 12.017f)
+            curveTo(22f, 6.484f, 17.522f, 2f, 12f, 2f)
+            close()
+        }
+    }.build()
+}
+
+private fun isGitHubCancelError(error: Throwable): Boolean {
+    val code = (error as? FirebaseAuthException)?.errorCode.orEmpty()
+    if (code == "ERROR_WEB_CONTEXT_CANCELED") return true
+    val msg = error.localizedMessage.orEmpty().lowercase()
+    return "canceled" in msg || "cancelled" in msg
+}
+
+/**
+ * Checks if a GitHub OAuth sign-in finished after the Activity was recreated.
+ */
+fun checkPendingGitHubAuthResult(
+    scope: CoroutineScope,
+    isEnglish: Boolean = false,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    val pending = runCatching { Firebase.auth.pendingAuthResult }.getOrNull() ?: return
+    scope.launch {
+        try {
+            pending.await()
+            onAuthSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isGitHubCancelError(e)) {
+                Log.e("Auth", "Pending GitHub Sign-In failed", e)
+                onAuthError(mapFirebaseAuthError(e, isEnglish))
+            }
+        }
+    }
+}
+
+/**
+ * Launches Firebase GitHub OAuth sign-in with least-privilege `user:email` scope.
+ * Never embeds any OAuth client secret in the app; Firebase handles token exchange server-side.
+ */
+fun onGitHubSignInClicked(
+    context: Context,
+    scope: CoroutineScope,
+    isEnglish: Boolean = false,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    onAuthCancelled: () -> Unit = {}
+) {
+    val activity = context.findActivity() ?: run {
+        onAuthError(
+            if (isEnglish) "Unable to open sign-in window."
+            else "تعذر فتح نافذة تسجيل الدخول"
+        )
+        return
+    }
+    val pending = runCatching { Firebase.auth.pendingAuthResult }.getOrNull()
+    val provider = OAuthProvider.newBuilder("github.com")
+        .setScopes(listOf("user:email"))
+        .build()
+
+    scope.launch {
+        try {
+            val resultTask = pending ?: Firebase.auth.startActivityForSignInWithProvider(activity, provider)
+            resultTask.await()
+            onAuthSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isGitHubCancelError(e)) {
+                Log.w("Auth", "GitHub Sign-In flow cancelled by user")
+                onAuthCancelled()
+            } else {
+                Log.e("Auth", "GitHub Sign-In failed", e)
+                onAuthError(mapFirebaseAuthError(e, isEnglish))
             }
         }
     }

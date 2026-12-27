@@ -101,6 +101,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.example.BuildConfig
 import com.example.R
+import com.example.auth.GitHubLogoVector
+import com.example.auth.onGitHubSignInClicked
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.reloadCurrentUser
 import com.example.auth.resendEmailVerification
@@ -205,6 +207,7 @@ fun SettingsScreen(
     }
 
     var isSigningIn by remember { mutableStateOf(false) }
+    var isGitHubSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     var showAuthDialog by remember { mutableStateOf(false) }
     var authDialogMode by remember { mutableStateOf(AuthMode.SIGN_IN) }
@@ -469,6 +472,52 @@ fun SettingsScreen(
                                         text = tr(
                                             "المتابعة بحساب Google",
                                             "Continue with Google"
+                                        ),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    authError = null
+                                    isGitHubSigningIn = true
+                                    onGitHubSignInClicked(
+                                        context = context,
+                                        scope = scope,
+                                        isEnglish = lang == AppLanguage.ENGLISH,
+                                        onAuthSuccess = { isGitHubSigningIn = false },
+                                        onAuthError = { msg ->
+                                            isGitHubSigningIn = false
+                                            authError = msg
+                                        },
+                                        onAuthCancelled = { isGitHubSigningIn = false }
+                                    )
+                                },
+                                enabled = !isSigningIn && !isGitHubSigningIn,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("github_sign_in_button")
+                            ) {
+                                if (isGitHubSigningIn) {
+                                    CircularProgressIndicator(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = GitHubLogoVector,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = tr(
+                                            "المتابعة بحساب GitHub",
+                                            "Continue with GitHub"
                                         ),
                                         style = MaterialTheme.typography.labelLarge
                                     )

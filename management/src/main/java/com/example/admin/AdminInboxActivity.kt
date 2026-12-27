@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
@@ -117,6 +118,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.credentials.CredentialManager
 import coil.compose.AsyncImage
+import com.example.auth.GitHubLogoVector
+import com.example.auth.onGitHubSignInClicked
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOutGoogle
 import com.example.data.AdminAccessCheck
@@ -195,6 +198,9 @@ private fun AdminInboxRoot() {
     val profileManager = remember(context) { AdminProfileManager(context) }
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val repository = remember(context) { runCatching { SupportChatRepository(context) }.getOrNull() }
+    val versionConfigRepo = remember(context) { runCatching { ServerConfigRepository(context) }.getOrNull() }
+    var serverVersionConfig by remember { mutableStateOf(com.example.data.ServerConfigDoc()) }
+    var isRecheckingVersion by remember { mutableStateOf(false) }
 
     var currentUser by remember {
         mutableStateOf<FirebaseUser?>(runCatching { Firebase.auth.currentUser }.getOrNull())
@@ -244,6 +250,12 @@ private fun AdminInboxRoot() {
         onDispose { auth?.removeAuthStateListener(listener) }
     }
 
+    LaunchedEffect(versionConfigRepo) {
+        versionConfigRepo?.observeConfig()
+            ?.catch { }
+            ?.collect { cfg -> serverVersionConfig = cfg }
+    }
+
     // Authoritative server-side verification: reloads profile, refreshes ID token custom claims,
     // enforces email verification (unless explicit server claim), checks suspension, and probes Firestore with Source.SERVER.
     // Immediately re-verify server-side access whenever the app returns to foreground
@@ -288,6 +300,7 @@ private fun AdminInboxRoot() {
 
     val isVerifiedAdmin = adminAccessCheck is AdminAccessCheck.VerifiedAdmin
     val isPrimaryOwner = (adminAccessCheck as? AdminAccessCheck.VerifiedAdmin)?.isPrimaryOwner == true
+    val isManager = (adminAccessCheck as? AdminAccessCheck.VerifiedAdmin)?.isManager == true
 
     // Restore saved admin/owner name & phone from Firestore so it persists across sign-ins and reinstalls
     LaunchedEffect(currentUser?.uid, isVerifiedAdmin, repository) {
@@ -368,6 +381,110 @@ private fun AdminInboxRoot() {
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
+        if (serverVersionConfig.minManagementVersionCode > com.example.BuildConfig.VERSION_CODE) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp, vertical = 32.dp)
+                    .testTag("admin_force_update_overlay"),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 4.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 460.dp)
+                        .border(1.dp, WarmGoldGlow.copy(alpha = 0.6f), RoundedCornerShape(28.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = WarmGoldGlow.copy(alpha = 0.16f),
+                            modifier = Modifier.size(76.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.SystemUpdate,
+                                    contentDescription = "يلزم تحديث تطبيق الإدارة",
+                                    tint = WarmGoldGlow,
+                                    modifier = Modifier.size(38.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "تم إيقاف هذا الإصدار",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = serverVersionConfig.forceUpdateMessage.ifBlank {
+                                "تم إيقاف هذا الإصدار من إدارة صلاتي (${com.example.BuildConfig.VERSION_NAME}). يرجى تثبيت أحدث إصدار للمتابعة."
+                            },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        val updateUrl = serverVersionConfig.forceUpdateUrl.takeIf { it.startsWith("https://") }
+                        if (!updateUrl.isNullOrBlank()) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            android.content.Intent(
+                                                android.content.Intent.ACTION_VIEW,
+                                                android.net.Uri.parse(updateUrl)
+                                            )
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("admin_force_update_now_button")
+                            ) {
+                                Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("تحديث الآن", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (!isRecheckingVersion && versionConfigRepo != null) {
+                                    isRecheckingVersion = true
+                                    scope.launch {
+                                        versionConfigRepo.fetchConfigFromServer().onSuccess { fresh ->
+                                            serverVersionConfig = fresh
+                                        }
+                                        isRecheckingVersion = false
+                                    }
+                                }
+                            },
+                            enabled = !isRecheckingVersion,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_force_update_retry_button")
+                        ) {
+                            if (isRecheckingVersion) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("إعادة التحقق", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+            return@Surface
+        }
         when {
             !hasPinConfigured -> key("pin_setup") {
                 PinLockScreen(
@@ -583,6 +700,7 @@ private fun AdminInboxRoot() {
                 adminProfile = adminProfile,
                 onEditProfile = { showProfileEditor = true },
                 isPrimaryOwner = isPrimaryOwner,
+                isManager = isManager,
                 ownerEmail = currentUser?.email.orEmpty(),
                 ownerPhotoUrl = currentUser?.photoUrl?.toString(),
                 onLock = { isPinUnlocked = false },
@@ -600,6 +718,7 @@ private fun AdminSignInScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isLoading by remember { mutableStateOf(false) }
+    var isGitHubLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { padding ->
@@ -678,7 +797,7 @@ private fun AdminSignInScreen(
                                 onAuthCancelled = { isLoading = false }
                             )
                         },
-                        enabled = !isLoading,
+                        enabled = !isLoading && !isGitHubLoading,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -693,6 +812,48 @@ private fun AdminSignInScreen(
                             )
                         } else {
                             Text("تسجيل الدخول (Google)")
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            errorMsg = null
+                            isGitHubLoading = true
+                            onGitHubSignInClicked(
+                                context = context,
+                                scope = scope,
+                                isEnglish = false,
+                                onAuthSuccess = {
+                                    isGitHubLoading = false
+                                    onSignedIn()
+                                },
+                                onAuthError = { msg ->
+                                    isGitHubLoading = false
+                                    errorMsg = msg
+                                },
+                                onAuthCancelled = { isGitHubLoading = false }
+                            )
+                        },
+                        enabled = !isLoading && !isGitHubLoading,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("admin_github_sign_in_button")
+                    ) {
+                        if (isGitHubLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = GitHubLogoVector,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("تسجيل الدخول (GitHub)")
                         }
                     }
                 }
@@ -1102,11 +1263,18 @@ private fun AdminInboxMainScreen(
     adminProfile: AdminProfile,
     onEditProfile: () -> Unit,
     isPrimaryOwner: Boolean,
+    isManager: Boolean = false,
     ownerEmail: String = AdminPinManager.ADMIN_EMAIL,
     ownerPhotoUrl: String? = null,
     onLock: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    val hasManagementPrivileges = isPrimaryOwner || isManager
+    val currentRoleLabel = when {
+        isPrimaryOwner -> "المالك الأساسي"
+        isManager -> "مدير"
+        else -> "مشرف"
+    }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val forumRepository = remember(context) { runCatching { ForumRepository(context) }.getOrNull() }
@@ -1190,8 +1358,8 @@ private fun AdminInboxMainScreen(
             ?.collect { forumPostsCount = it.size }
     }
 
-    LaunchedEffect(isPrimaryOwner) {
-        if (isPrimaryOwner) {
+    LaunchedEffect(hasManagementPrivileges) {
+        if (hasManagementPrivileges) {
             repository.observeAdmins()
                 .catch { /* handled safely via adminErrorMsg if user opens dialog */ }
                 .collect { list ->
@@ -1202,6 +1370,7 @@ private fun AdminInboxMainScreen(
                                 email = it.email,
                                 displayName = it.displayName,
                                 phone = it.phone,
+                                role = it.effectiveRole(),
                                 addedAtMillis = it.createdAt?.toDate()?.time ?: System.currentTimeMillis()
                             )
                         }
@@ -1210,14 +1379,18 @@ private fun AdminInboxMainScreen(
         }
     }
 
-    LaunchedEffect(isPrimaryOwner) {
-        if (isPrimaryOwner) {
-            repository.syncPrimaryOwnerVerifiedBadge()
+    LaunchedEffect(hasManagementPrivileges, isPrimaryOwner) {
+        if (hasManagementPrivileges) {
+            if (isPrimaryOwner) {
+                repository.syncPrimaryOwnerVerifiedBadge()
+            }
             repository.observeAdminRequests()
                 .catch { /* handled safely via adminErrorMsg */ }
                 .collect { list ->
                     allRequests = list
-                    scope.launch { repository.syncVerifiedBadgesWithRequests(list) }
+                    if (isPrimaryOwner) {
+                        scope.launch { repository.syncVerifiedBadgesWithRequests(list) }
+                    }
                     val pending = list.filter { it.status == "PENDING" }
                     val pendingIds = pending.map { it.userId }.toSet()
                     val prev = knownPendingIds
@@ -1237,9 +1410,9 @@ private fun AdminInboxMainScreen(
         }
     }
 
-    // Owner-only live observation of Admin Password Reset Requests + instant notification
-    LaunchedEffect(isPrimaryOwner, passwordResetRepo) {
-        if (isPrimaryOwner && passwordResetRepo != null) {
+    // Live observation of Admin Password Reset Requests + instant notification (Owner & Managers)
+    LaunchedEffect(hasManagementPrivileges, passwordResetRepo) {
+        if (hasManagementPrivileges && passwordResetRepo != null) {
             passwordResetRepo.observeAllPasswordResetRequests()
                 .catch { resetActionError = it.localizedMessage }
                 .collect { list ->
@@ -1276,8 +1449,8 @@ private fun AdminInboxMainScreen(
         }
     }
 
-    LaunchedEffect(isPrimaryOwner, passwordResetRepo) {
-        if (isPrimaryOwner && passwordResetRepo != null) {
+    LaunchedEffect(hasManagementPrivileges, passwordResetRepo) {
+        if (hasManagementPrivileges && passwordResetRepo != null) {
             passwordResetRepo.observeSecurityAuditLogs()
                 .catch { }
                 .collect { securityAuditLogs = it }
@@ -1421,7 +1594,7 @@ private fun AdminInboxMainScreen(
                             )
                         }
                     }
-                    if (isPrimaryOwner) {
+                    if (hasManagementPrivileges) {
                         IconButton(
                             onClick = {
                                 adminErrorMsg = null
@@ -1469,9 +1642,10 @@ private fun AdminInboxMainScreen(
             ) {
                 AdminVerifiedProfileBar(
                     profile = adminProfile,
-                    onEdit = onEditProfile
+                    onEdit = onEditProfile,
+                    roleLabel = currentRoleLabel
                 )
-                if (isPrimaryOwner && pendingRequests.isNotEmpty()) {
+                if (hasManagementPrivileges && pendingRequests.isNotEmpty()) {
                     val firstReq = pendingRequests.first()
                     Surface(
                         color = WarmGoldGlow.copy(alpha = 0.18f),
@@ -1520,7 +1694,7 @@ private fun AdminInboxMainScreen(
                 val pendingResetRequests = passwordResetRequests.filter {
                     it.effectiveStatus() == PasswordResetRequestDoc.STATUS_PENDING
                 }
-                if (isPrimaryOwner && pendingResetRequests.isNotEmpty()) {
+                if (hasManagementPrivileges && pendingResetRequests.isNotEmpty()) {
                     val firstReset = pendingResetRequests.first()
                     val emailKey = firstReset.email.trim().lowercase()
                     val resetDisplayName = cloudAdmins
@@ -1575,7 +1749,7 @@ private fun AdminInboxMainScreen(
                     if (it.isClosed()) 0 else it.effectiveUnreadAdminCount()
                 }
                 TabRow(
-                    selectedTabIndex = selectedTab.coerceAtMost(if (isPrimaryOwner) 3 else 2),
+                    selectedTabIndex = selectedTab.coerceAtMost(if (hasManagementPrivileges) 3 else 2),
                     containerColor = MaterialTheme.colorScheme.surface
                 ) {
                     Tab(
@@ -1636,7 +1810,7 @@ private fun AdminInboxMainScreen(
                         icon = { Icon(Icons.Filled.Dns, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         modifier = Modifier.testTag("admin_tab_server")
                     )
-                    if (isPrimaryOwner) {
+                    if (hasManagementPrivileges) {
                         val totalOwnerAlerts = pendingRequests.size + pendingResetRequests.size
                         Tab(
                             selected = selectedTab == 3,
@@ -1696,7 +1870,7 @@ private fun AdminInboxMainScreen(
                     }
                 }
 
-                if (selectedTab == 3 && isPrimaryOwner) {
+                if (selectedTab == 3 && hasManagementPrivileges) {
                     OwnerMonitoringPanel(
                         cloudAdmins = cloudAdmins,
                         allRequests = allRequests,
@@ -1705,14 +1879,16 @@ private fun AdminInboxMainScreen(
                         ownerPhone = adminProfile.phoneE164,
                         ownerPhotoUrl = ownerPhotoUrl,
                         ownerUid = Firebase.auth.currentUser?.uid.orEmpty(),
+                        isPrimaryOwner = isPrimaryOwner,
                         isActionBusy = isAdminBusy,
                         actionError = adminErrorMsg,
                         initialSubTab = monitoringInitialSubTab,
-                        onApproveRequest = { req ->
+                        onApproveRequest = { req, role ->
                             isAdminBusy = true
                             adminErrorMsg = null
+                            val effectiveRole = if (isPrimaryOwner) role else AdminMemberDoc.ROLE_ADMIN
                             scope.launch {
-                                repository.approveAdminRequest(req)
+                                repository.approveAdminRequest(req, effectiveRole)
                                     .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذرت الموافقة على الطلب" }
                                 isAdminBusy = false
                             }
@@ -1727,6 +1903,7 @@ private fun AdminInboxMainScreen(
                             }
                         },
                         onToggleAdminSuspended = { email, suspended, reqUserId ->
+                            if (!isPrimaryOwner) return@OwnerMonitoringPanel
                             isAdminBusy = true
                             adminErrorMsg = null
                             scope.launch {
@@ -1735,7 +1912,22 @@ private fun AdminInboxMainScreen(
                                 isAdminBusy = false
                             }
                         },
+                        onChangeAdminRole = { email, newRole, targetUid ->
+                            if (!isPrimaryOwner) return@OwnerMonitoringPanel
+                            isAdminBusy = true
+                            adminErrorMsg = null
+                            scope.launch {
+                                repository.updateAdminRole(email, newRole, targetUid)
+                                    .onSuccess {
+                                        val label = if (newRole == AdminMemberDoc.ROLE_MANAGER) "مدير" else "مشرف"
+                                        Toast.makeText(context, "تم تحديث الصلاحية إلى $label بنجاح", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذر تحديث الصلاحية" }
+                                isAdminBusy = false
+                            }
+                        },
                         onRevokeAdmin = { email, reassignToUid, reassignToName ->
+                            if (!isPrimaryOwner) return@OwnerMonitoringPanel
                             isAdminBusy = true
                             adminErrorMsg = null
                             scope.launch {
@@ -1762,6 +1954,7 @@ private fun AdminInboxMainScreen(
                             }
                         },
                         onDeleteRequest = { req ->
+                            if (!isPrimaryOwner) return@OwnerMonitoringPanel
                             isAdminBusy = true
                             adminErrorMsg = null
                             scope.launch {
@@ -1818,31 +2011,36 @@ private fun AdminInboxMainScreen(
                                 isResetActionBusy = false
                             }
                         },
-                        onAddApprovedEmail = { name, email, phone ->
+                        onAddApprovedEmail = { name, email, phone, role ->
                             isAdminBusy = true
                             adminErrorMsg = null
+                            val effectiveRole = if (isPrimaryOwner) role else AdminMemberDoc.ROLE_ADMIN
                             scope.launch {
-                                repository.addOrUpdateAdmin(name, email, phone)
+                                repository.addOrUpdateAdmin(name, email, phone, effectiveRole)
                                     .onSuccess {
-                                        Toast.makeText(context, "تم إضافة واعتماد البريد الإلكتروني بنجاح", Toast.LENGTH_SHORT).show()
+                                        val label = if (effectiveRole == AdminMemberDoc.ROLE_MANAGER) "مدير" else "مشرف"
+                                        Toast.makeText(context, "تم إضافة واعتماد $label بنجاح", Toast.LENGTH_SHORT).show()
                                     }
                                     .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذّرت إضافة البريد" }
                                 isAdminBusy = false
                             }
                         },
-                        onEditApprovedEmail = { oldEmail, newEmail, name, phone ->
+                        onEditApprovedEmail = { oldEmail, newEmail, name, phone, role ->
                             isAdminBusy = true
                             adminErrorMsg = null
+                            val targetEmail = if (isPrimaryOwner) newEmail else oldEmail
+                            val effectiveRole = if (isPrimaryOwner) role else null
                             scope.launch {
-                                repository.updateApprovedAdminEmail(oldEmail, newEmail, name, phone)
+                                repository.updateApprovedAdminEmail(oldEmail, targetEmail, name, phone, effectiveRole)
                                     .onSuccess {
-                                        Toast.makeText(context, "تم تحديث البريد المعتمد بنجاح", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "تم تحديث البيانات بنجاح", Toast.LENGTH_SHORT).show()
                                     }
                                     .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذّر تعديل البريد" }
                                 isAdminBusy = false
                             }
                         },
                         onDeleteApprovedEmail = { email ->
+                            if (!isPrimaryOwner) return@OwnerMonitoringPanel
                             isAdminBusy = true
                             adminErrorMsg = null
                             scope.launch {
@@ -1868,8 +2066,8 @@ private fun AdminInboxMainScreen(
                         unreadCount = threads.count { it.hasUnreadForAdmin },
                         forumPostsCount = forumPostsCount,
                         onChangePin = { showChangePinDialog = true },
-                        isPrimaryOwner = isPrimaryOwner,
-                        onOpenPrayerAndDateControl = if (isPrimaryOwner) {
+                        isPrimaryOwner = hasManagementPrivileges,
+                        onOpenPrayerAndDateControl = if (hasManagementPrivileges) {
                             {
                                 monitoringInitialSubTab = 5
                                 selectedTab = 3
@@ -2635,26 +2833,29 @@ private fun AdminInboxMainScreen(
         )
     }
 
-    if (showAdminsDialog && isPrimaryOwner) {
+    if (showAdminsDialog && hasManagementPrivileges) {
         AdminsManagerDialog(
             admins = cloudAdmins.map {
                 AdminMemberEntry(
                     email = it.email,
                     displayName = it.displayName,
                     phone = it.phone,
+                    role = it.effectiveRole(),
                     addedAtMillis = it.createdAt?.toDate()?.time ?: System.currentTimeMillis()
                 )
             },
             isCloudConnected = true,
             isBusy = isAdminBusy,
+            isPrimaryOwner = isPrimaryOwner,
             feedbackError = adminErrorMsg,
             pendingRequests = pendingRequests,
             initialTab = adminsDialogInitialTab,
-            onApproveRequest = { req ->
+            onApproveRequest = { req, role ->
                 isAdminBusy = true
                 adminErrorMsg = null
+                val effectiveRole = if (isPrimaryOwner) role else AdminMemberDoc.ROLE_ADMIN
                 scope.launch {
-                    repository.approveAdminRequest(req)
+                    repository.approveAdminRequest(req, effectiveRole)
                         .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذرت الموافقة على الطلب" }
                     isAdminBusy = false
                 }
@@ -2668,16 +2869,18 @@ private fun AdminInboxMainScreen(
                     isAdminBusy = false
                 }
             },
-            onAddAdmin = { displayName, email, phone ->
+            onAddAdmin = { displayName, email, phone, role ->
                 isAdminBusy = true
                 adminErrorMsg = null
+                val effectiveRole = if (isPrimaryOwner) role else AdminMemberDoc.ROLE_ADMIN
                 scope.launch {
-                    repository.addOrUpdateAdmin(displayName, email, phone)
+                    repository.addOrUpdateAdmin(displayName, email, phone, effectiveRole)
                         .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذرت إضافة المشرف" }
                     isAdminBusy = false
                 }
             },
             onRemoveAdmin = { email ->
+                if (!isPrimaryOwner) return@AdminsManagerDialog
                 isAdminBusy = true
                 adminErrorMsg = null
                 scope.launch {

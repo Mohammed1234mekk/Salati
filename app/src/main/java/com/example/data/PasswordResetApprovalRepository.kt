@@ -471,6 +471,10 @@ class PasswordResetApprovalRepository(
                 )
             ).await()
 
+            val isOwnerActor = ownerEmail == SupportChatRepository.PRIMARY_OWNER_EMAIL.lowercase()
+            val actorRole = if (isOwnerActor) "OWNER" else "MANAGER"
+            val actorLabel = if (isOwnerActor) "المالك الأساسي" else "المدير"
+
             db.collection(COLLECTION_AUDIT_LOGS).document(generateLogId()).set(
                 mapOf(
                     "action" to ACTION_RESET_APPROVED,
@@ -479,8 +483,8 @@ class PasswordResetApprovalRepository(
                     "targetName" to request.adminName.take(80),
                     "actorUid" to ownerUid,
                     "actorEmail" to ownerEmail,
-                    "actorRole" to "OWNER",
-                    "details" to "وافق المالك الأساسي على إعادة التعيين (صلاحية $safeMinutes دقيقة)",
+                    "actorRole" to actorRole,
+                    "details" to "وافق $actorLabel على إعادة التعيين (صلاحية $safeMinutes دقيقة)",
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -516,10 +520,14 @@ class PasswordResetApprovalRepository(
 
             db.collection(COLLECTION_REQUESTS).document(docId).update(updates).await()
 
+            val isOwnerActor = ownerEmail == SupportChatRepository.PRIMARY_OWNER_EMAIL.lowercase()
+            val actorRole = if (isOwnerActor) "OWNER" else "MANAGER"
+            val actorLabel = if (isOwnerActor) "المالك الأساسي" else "المدير"
+
             val detail = if (cleanNote.isNotEmpty()) {
-                "رفض المالك الأساسي الطلب: $cleanNote"
+                "رفض $actorLabel الطلب: $cleanNote"
             } else {
-                "رفض المالك الأساسي طلب إعادة تعيين كلمة المرور"
+                "رفض $actorLabel طلب إعادة تعيين كلمة المرور"
             }.take(300)
 
             db.collection(COLLECTION_AUDIT_LOGS).document(generateLogId()).set(
@@ -530,7 +538,7 @@ class PasswordResetApprovalRepository(
                     "targetName" to request.adminName.take(80),
                     "actorUid" to ownerUid,
                     "actorEmail" to ownerEmail,
-                    "actorRole" to "OWNER",
+                    "actorRole" to actorRole,
                     "details" to detail,
                     "createdAt" to FieldValue.serverTimestamp()
                 )

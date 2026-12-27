@@ -8,8 +8,11 @@ data class AdminMemberEntry(
     val email: String,
     val displayName: String,
     val phone: String,
+    val role: String = "ADMIN",
     val addedAtMillis: Long = System.currentTimeMillis()
-)
+) {
+    val isManager: Boolean get() = role.equals("MANAGER", ignoreCase = true)
+}
 
 /**
  * Local app-private store for co-admin accounts added while operating in PIN-only
@@ -32,12 +35,14 @@ class AdminDirectoryManager(context: Context) {
                     val email = normalizeEmail(obj.optString("email"))
                     val name = obj.optString("displayName").trim()
                     val phone = normalizePhone(obj.optString("phone"))
+                    val role = if (obj.optString("role").equals("MANAGER", ignoreCase = true)) "MANAGER" else "ADMIN"
                     if (isValidEmail(email) && name.isNotEmpty() && isValidPhone(phone)) {
                         add(
                             AdminMemberEntry(
                                 email = email,
                                 displayName = name,
                                 phone = phone,
+                                role = role,
                                 addedAtMillis = obj.optLong("addedAtMillis", System.currentTimeMillis())
                             )
                         )
@@ -57,6 +62,7 @@ class AdminDirectoryManager(context: Context) {
                         put("email", normalizeEmail(entry.email))
                         put("displayName", entry.displayName.trim().take(80))
                         put("phone", normalizePhone(entry.phone))
+                        put("role", if (entry.isManager) "MANAGER" else "ADMIN")
                         put("addedAtMillis", entry.addedAtMillis)
                     }
                 )
@@ -64,10 +70,16 @@ class AdminDirectoryManager(context: Context) {
         prefs.edit().putString(KEY_ADMINS_JSON, arr.toString()).apply()
     }
 
-    fun addOrUpdateLocal(displayName: String, rawEmail: String, rawPhone: String): Result<AdminMemberEntry> {
+    fun addOrUpdateLocal(
+        displayName: String,
+        rawEmail: String,
+        rawPhone: String,
+        role: String = "ADMIN"
+    ): Result<AdminMemberEntry> {
         val cleanName = displayName.trim().take(80)
         val cleanEmail = normalizeEmail(rawEmail)
         val cleanPhone = normalizePhone(rawPhone)
+        val cleanRole = if (role.equals("MANAGER", ignoreCase = true)) "MANAGER" else "ADMIN"
         when {
             cleanName.isEmpty() -> return Result.failure(IllegalArgumentException("أدخل اسم المشرف"))
             !isValidEmail(cleanEmail) -> return Result.failure(IllegalArgumentException("أدخل بريد جوجل إلكتروني صحيح"))
@@ -82,6 +94,7 @@ class AdminDirectoryManager(context: Context) {
             email = cleanEmail,
             displayName = cleanName,
             phone = cleanPhone,
+            role = cleanRole,
             addedAtMillis = System.currentTimeMillis()
         )
         val updated = loadLocalAdmins().filterNot { it.email == cleanEmail } + entry

@@ -694,7 +694,8 @@ fun AdminWaitlistRequestScreen(
 fun AdminVerifiedProfileBar(
     profile: AdminProfile,
     onEdit: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    roleLabel: String = "إدارة صلاتي"
 ) {
     Surface(
         color = SuccessJade.copy(alpha = 0.12f),
@@ -725,7 +726,7 @@ fun AdminVerifiedProfileBar(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${profile.phoneE164} · إدارة صلاتي",
+                    text = "${profile.phoneE164} · $roleLabel",
                     style = MaterialTheme.typography.labelSmall,
                     color = SuccessJade
                 )

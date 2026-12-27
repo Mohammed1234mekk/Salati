@@ -17,9 +17,9 @@ service cloud.firestore {
     // Primary app owner with exclusive rights to manage co-admins
     function isPrimaryOwner() {
       return isSignedIn() && (
-        request.auth.token.owner == true || (
-          request.auth.token.email_verified == true &&
-          request.auth.token.email == 'mohammedemad14112012@gmail.com'
+        request.auth.token.get('owner', false) == true || (
+          request.auth.token.get('email_verified', false) == true &&
+          request.auth.token.get('email', '') == 'mohammedemad14112012@gmail.com'
         )
       );
     }
@@ -31,14 +31,40 @@ service cloud.firestore {
       return exists(path) && get(path).data.get('suspended', false) != true;
     }
 
-    // Verified primary owner, server-issued admin custom claim, or active (non-suspended) co-admin
+    // Helper checking that an email-listed co-admin holds the MANAGER role and is active
+    function isActiveListedManager() {
+      let emailKey = request.auth.token.email.lower();
+      let path = /databases/$(database)/documents/admins/$(emailKey);
+      return exists(path) &&
+        get(path).data.get('suspended', false) != true &&
+        get(path).data.get('role', 'ADMIN') == 'MANAGER';
+    }
+
+    // Primary Owner OR active Manager (Manager has Owner-level control EXCEPT removing/suspending admins/managers or changing roles)
+    function isManagerOrOwner() {
+      return isPrimaryOwner() || (
+        isSignedIn() && (
+          request.auth.token.get('manager', false) == true ||
+          request.auth.token.get('role', '') == 'manager' || (
+            request.auth.token.get('email_verified', false) == true &&
+            request.auth.token.get('email', '') is string &&
+            request.auth.token.get('email', '') != '' &&
+            isActiveListedManager()
+          )
+        )
+      );
+    }
+
+    // Verified primary owner, server-issued admin/manager custom claim, or active (non-suspended) co-admin
     function isAdmin() {
       return isPrimaryOwner() || (
         isSignedIn() && (
-          request.auth.token.admin == true ||
-          request.auth.token.role == 'admin' || (
-            request.auth.token.email_verified == true &&
-            request.auth.token.email is string &&
+          request.auth.token.get('admin', false) == true ||
+          request.auth.token.get('manager', false) == true ||
+          request.auth.token.get('role', '') in ['admin', 'manager'] || (
+            request.auth.token.get('email_verified', false) == true &&
+            request.auth.token.get('email', '') is string &&
+            request.auth.token.get('email', '') != '' &&
             isActiveListedAdmin()
           )
         )
@@ -79,6 +105,7 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
         isOptionalPhone(data.phone) &&
         isOptionalPhotoUrl(data) &&
+        (!('role' in data) || (data.role is string && data.role in ['ADMIN', 'MANAGER'])) &&
         (!('suspended' in data) || data.suspended is bool) &&
         (!('accountCreated' in data) || data.accountCreated is bool) &&
         (!('activatedUid' in data) || (data.activatedUid is string && data.activatedUid.size() <= 128)) &&
@@ -167,6 +194,12 @@ service cloud.firestore {
         data.forumEnabled is bool &&
         data.supportEnabled is bool &&
         data.broadcastMessage is string && data.broadcastMessage.size() <= 400 &&
+        (!('maintenanceV2Enabled' in data) || data.maintenanceV2Enabled is bool) &&
+        (!('maintenanceV2Message' in data) || (data.maintenanceV2Message is string && data.maintenanceV2Message.size() <= 400)) &&
+        (!('minAppVersionCode' in data) || (data.minAppVersionCode is int && data.minAppVersionCode >= 0 && data.minAppVersionCode <= 1000000)) &&
+        (!('minManagementVersionCode' in data) || (data.minManagementVersionCode is int && data.minManagementVersionCode >= 0 && data.minManagementVersionCode <= 1000000)) &&
+        (!('forceUpdateMessage' in data) || (data.forceUpdateMessage is string && data.forceUpdateMessage.size() <= 400)) &&
+        (!('forceUpdateUrl' in data) || isValidHttpsUrl(data.forceUpdateUrl, 500)) &&
         data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -207,7 +240,7 @@ service cloud.firestore {
 
     function isValidVerifiedAdminBadge(data, userId) {
       return data.userId is string && data.userId == userId &&
-        data.role is string && data.role in ['OWNER', 'ADMIN'] &&
+        data.role is string && data.role in ['OWNER', 'MANAGER', 'ADMIN'] &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -441,7 +474,7 @@ service cloud.firestore {
               'updatedAt'
             ]) &&
             (
-              isPrimaryOwner() ||
+              isManagerOrOwner() ||
               !('assignedAdminUid' in existing()) ||
               existing().assignedAdminUid == '' ||
               existing().assignedAdminUid == request.auth.uid ||
@@ -482,37 +515,47 @@ service cloud.firestore {
       allow get: if isValidSha256Hex(emailHash);
       allow list: if false;
 
-      allow create, update: if isPrimaryOwner() &&
-        isValidSha256Hex(emailHash) &&
+      allow create, update: if isValidSha256Hex(emailHash) &&
         incoming().keys().hasAll(['active', 'updatedAt']) &&
         incoming().keys().hasOnly(['active', 'updatedAt']) &&
         incoming().active is bool &&
-        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        (
+          isPrimaryOwner() ||
+          (isManagerOrOwner() && incoming().active == true)
+        );
 
       allow delete: if isPrimaryOwner() && isValidSha256Hex(emailHash);
     }
 
     match /admins/{adminEmail} {
       allow get: if isValidEmailKey(adminEmail) && (
-        isPrimaryOwner() || (
+        isManagerOrOwner() || (
           isSignedIn() &&
           request.auth.token.email_verified == true &&
           request.auth.token.email is string &&
           request.auth.token.email.lower() == adminEmail
         )
       );
-      allow list: if isPrimaryOwner();
+      allow list: if isManagerOrOwner();
 
-      allow create: if isPrimaryOwner() &&
-        isValidEmailKey(adminEmail) &&
+      allow create: if isValidEmailKey(adminEmail) &&
         incoming().keys().hasAll(['email', 'displayName', 'phone', 'addedByUid', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly([
-          'email', 'displayName', 'phone', 'photoUrl', 'suspended',
+          'email', 'displayName', 'phone', 'photoUrl', 'role', 'suspended',
           'accountCreated', 'activatedUid', 'firstSignInAt',
           'addedByUid', 'createdAt', 'updatedAt'
         ]) &&
         incoming().addedByUid == request.auth.uid &&
-        isValidAdminMember(incoming(), adminEmail);
+        isValidAdminMember(incoming(), adminEmail) &&
+        (
+          isPrimaryOwner() ||
+          (
+            isManagerOrOwner() &&
+            incoming().get('role', 'ADMIN') == 'ADMIN' &&
+            incoming().get('suspended', false) == false
+          )
+        );
 
       allow update: if isValidEmailKey(adminEmail) &&
         isValidAdminMember(incoming(), adminEmail) &&
@@ -523,8 +566,18 @@ service cloud.firestore {
           (
             isPrimaryOwner() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'phone', 'photoUrl', 'suspended',
+              'displayName', 'phone', 'photoUrl', 'role', 'suspended',
               'accountCreated', 'activatedUid', 'firstSignInAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            // Manager can edit normal ADMIN metadata only; cannot touch MANAGER, role, or suspended status
+            isManagerOrOwner() &&
+            existing().get('role', 'ADMIN') == 'ADMIN' &&
+            incoming().get('role', 'ADMIN') == 'ADMIN' &&
+            incoming().get('suspended', false) == existing().get('suspended', false) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'phone', 'photoUrl', 'updatedAt'
             ])
           ) ||
           (
@@ -543,6 +596,7 @@ service cloud.firestore {
           )
         );
 
+      // Strictly Primary Owner ONLY can delete/remove any supervisor or manager
       allow delete: if isPrimaryOwner() && isValidEmailKey(adminEmail);
     }
 
@@ -556,8 +610,8 @@ service cloud.firestore {
 
     // Cloud-synced profile (name & phone) for verified admins and the Primary Owner so they never have to re-enter it on sign-in or reinstall.
     match /adminProfiles/{userId} {
-      allow get: if isValidId(userId) && ((isAdmin() && isOwner(userId)) || isPrimaryOwner());
-      allow list: if isPrimaryOwner();
+      allow get: if isValidId(userId) && ((isAdmin() && isOwner(userId)) || isManagerOrOwner());
+      allow list: if isManagerOrOwner();
 
       allow create: if isAdmin() &&
         isOwner(userId) &&
@@ -577,10 +631,10 @@ service cloud.firestore {
     }
 
     // Admin access waitlist requests: verified users submit their own request (auto-PENDING),
-    // strictly only the primary owner can list, approve, reject, or suspend requests.
+    // managers & primary owner can review/approve/reject; strictly primary owner can suspend or delete requests.
     match /adminRequests/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isPrimaryOwner());
-      allow list: if isPrimaryOwner();
+      allow get: if isValidId(userId) && (isOwner(userId) || isManagerOrOwner());
+      allow list: if isManagerOrOwner();
 
       allow create: if isOwner(userId) &&
         isValidId(userId) &&
@@ -603,6 +657,12 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           ) ||
           (
+            isManagerOrOwner() &&
+            existing().status == 'PENDING' &&
+            incoming().status in ['APPROVED', 'REJECTED'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
             isOwner(userId) &&
             request.auth.token.email_verified == true &&
             existing().status != 'SUSPENDED' &&
@@ -614,10 +674,10 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && (isPrimaryOwner() || isOwner(userId));
     }
 
-    // Original User App account directory: readable/listable STRICTLY by Primary Owner only.
+    // Original User App account directory: readable/listable by Primary Owner and Managers.
     match /userDirectory/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isPrimaryOwner());
-      allow list: if isPrimaryOwner();
+      allow get: if isValidId(userId) && (isOwner(userId) || isManagerOrOwner());
+      allow list: if isManagerOrOwner();
 
       allow create: if isOwner(userId) &&
         isValidId(userId) &&
@@ -644,10 +704,10 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Original User App live presence: readable/listable STRICTLY by Primary Owner only.
+    // Original User App live presence: readable/listable by Primary Owner and Managers.
     match /userPresence/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isPrimaryOwner());
-      allow list: if isPrimaryOwner();
+      allow get: if isValidId(userId) && (isOwner(userId) || isManagerOrOwner());
+      allow list: if isManagerOrOwner();
 
       allow create, update: if isOwner(userId) &&
         isValidId(userId) &&
@@ -665,10 +725,10 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Admin App live presence: readable/listable STRICTLY by Primary Owner only.
+    // Admin App live presence: readable/listable by Primary Owner and Managers.
     match /adminPresence/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isPrimaryOwner());
-      allow list: if isPrimaryOwner();
+      allow get: if isValidId(userId) && (isOwner(userId) || isManagerOrOwner());
+      allow list: if isManagerOrOwner();
 
       allow create, update: if isOwner(userId) &&
         isValidId(userId) &&
@@ -722,11 +782,15 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'isMaintenanceMode', 'maintenanceMessage', 'forumEnabled',
-          'supportEnabled', 'broadcastMessage', 'updatedByUid', 'updatedAt'
+          'supportEnabled', 'broadcastMessage',
+          'maintenanceV2Enabled', 'maintenanceV2Message',
+          'minAppVersionCode', 'minManagementVersionCode',
+          'forceUpdateMessage', 'forceUpdateUrl',
+          'updatedByUid', 'updatedAt'
         ]) &&
         isValidServerConfig(incoming())
       ) || (
-        isPrimaryOwner() &&
+        isManagerOrOwner() &&
         configId == 'prayerOverrides' &&
         incoming().keys().hasAll([
           'fajrOffsetMin', 'sunriseOffsetMin', 'dhuhrOffsetMin',
@@ -752,15 +816,18 @@ service cloud.firestore {
     }
 
     // Privacy-safe public verified-admin badge registry (no email or phone stored).
-    // Readable by the User App in real time; writable/removable STRICTLY by Primary Owner only.
+    // Readable by the User App in real time; OWNER/MANAGER badges & removals strictly Primary Owner only.
     match /verifiedAdmins/{userId} {
       allow get, list: if true;
 
-      allow create, update: if isPrimaryOwner() &&
-        isValidId(userId) &&
+      allow create, update: if isValidId(userId) &&
         incoming().keys().hasAll(['userId', 'role', 'updatedAt']) &&
         incoming().keys().hasOnly(['userId', 'role', 'updatedAt']) &&
-        isValidVerifiedAdminBadge(incoming(), userId);
+        isValidVerifiedAdminBadge(incoming(), userId) &&
+        (
+          isPrimaryOwner() ||
+          (isManagerOrOwner() && incoming().role == 'ADMIN')
+        );
 
       allow delete: if isPrimaryOwner() && isValidId(userId);
     }
@@ -794,8 +861,8 @@ service cloud.firestore {
     // by the requesting admin without authentication, while listing & approval/rejection are
     // strictly Primary Owner only. Zero passwords or credentials are ever allowed.
     match /passwordResetRequests/{requestId} {
-      allow get: if isPrimaryOwner() || isValidResetRequestId(requestId);
-      allow list: if isPrimaryOwner();
+      allow get: if isManagerOrOwner() || isValidResetRequestId(requestId);
+      allow list: if isManagerOrOwner();
 
       allow create: if isValidResetRequestId(requestId) &&
         incoming().keys().hasAll([
@@ -820,8 +887,8 @@ service cloud.firestore {
         incoming().requestedAt == existing().requestedAt &&
         (
           (
-            // Primary Owner reviews PENDING request (Approve / Reject) or marks Expired
-            isPrimaryOwner() &&
+            // Primary Owner or Manager reviews PENDING request (Approve / Reject) or marks Expired
+            isManagerOrOwner() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'reviewedByUid', 'reviewedByEmail', 'reviewedAt',
               'expiresAt', 'rejectionNote', 'updatedAt'
@@ -879,27 +946,27 @@ service cloud.firestore {
         data.action in [
           'RESET_REQUESTED', 'RESET_APPROVED', 'RESET_REJECTED',
           'RESET_EXPIRED', 'RESET_LINK_SENT',
-          'ADMIN_REVOKED', 'ADMIN_SUSPENDED',
+          'ADMIN_REVOKED', 'ADMIN_SUSPENDED', 'ADMIN_ROLE_CHANGED',
           'PRAYER_SETTINGS_UPDATED', 'HIJRI_DATE_UPDATED',
           'PRAYER_TIMES_RESET', 'PRAYER_MANUAL_REFRESH'
         ] &&
         data.requestId is string && (
           isValidResetRequestId(data.requestId) ||
-          (data.action in ['ADMIN_REVOKED', 'ADMIN_SUSPENDED'] && isValidAdminRevokeLogId(data.requestId)) ||
+          (data.action in ['ADMIN_REVOKED', 'ADMIN_SUSPENDED', 'ADMIN_ROLE_CHANGED'] && isValidAdminRevokeLogId(data.requestId)) ||
           (data.action in ['PRAYER_SETTINGS_UPDATED', 'HIJRI_DATE_UPDATED', 'PRAYER_TIMES_RESET', 'PRAYER_MANUAL_REFRESH'] && isValidPrayerCfgLogId(data.requestId))
         ) &&
         data.targetEmail is string && isValidEmailKey(data.targetEmail) &&
         data.targetName is string && data.targetName.size() <= 80 &&
         data.actorUid is string && data.actorUid.size() <= 128 &&
         data.actorEmail is string && data.actorEmail.size() <= 160 &&
-        data.actorRole is string && data.actorRole in ['ADMIN_APPLICANT', 'OWNER', 'SYSTEM'] &&
+        data.actorRole is string && data.actorRole in ['ADMIN_APPLICANT', 'OWNER', 'MANAGER', 'SYSTEM'] &&
         data.details is string && data.details.size() <= 300 &&
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
-    // Append-only, tamper-proof security audit log: readable STRICTLY by Primary Owner only.
+    // Append-only, tamper-proof security audit log: readable by Primary Owner and Managers.
     match /securityAuditLogs/{logId} {
-      allow get, list: if isPrimaryOwner();
+      allow get, list: if isManagerOrOwner();
 
       allow create: if isValidId(logId) &&
         incoming().keys().hasAll([
@@ -916,6 +983,13 @@ service cloud.firestore {
             isPrimaryOwner() &&
             incoming().actorUid == request.auth.uid &&
             incoming().actorRole in ['OWNER', 'SYSTEM']
+          ) ||
+          (
+            isManagerOrOwner() &&
+            !isPrimaryOwner() &&
+            incoming().actorUid == request.auth.uid &&
+            incoming().actorRole == 'MANAGER' &&
+            !(incoming().action in ['ADMIN_REVOKED', 'ADMIN_SUSPENDED', 'ADMIN_ROLE_CHANGED'])
           ) ||
           (
             incoming().action == 'RESET_REQUESTED' &&

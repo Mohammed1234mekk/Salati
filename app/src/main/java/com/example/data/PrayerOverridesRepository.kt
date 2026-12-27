@@ -519,6 +519,11 @@ class PrayerOverridesRepository(
             val cfgId = "cfg_$hex"
             val logId = "log_cfg_$hex"
             val safeEmail = actorEmail.takeIf { it.contains("@") } ?: "owner@salati.app"
+            val actorRole = if (safeEmail.equals(SupportChatRepository.PRIMARY_OWNER_EMAIL, ignoreCase = true)) {
+                "OWNER"
+            } else {
+                "MANAGER"
+            }
             db.collection(AUDIT_COLLECTION).document(logId).set(
                 hashMapOf(
                     "action" to action,
@@ -527,7 +532,7 @@ class PrayerOverridesRepository(
                     "targetName" to "إعدادات المواقيت والتاريخ",
                     "actorUid" to actorUid,
                     "actorEmail" to safeEmail,
-                    "actorRole" to "OWNER",
+                    "actorRole" to actorRole,
                     "details" to details.take(300),
                     "createdAt" to FieldValue.serverTimestamp()
                 )

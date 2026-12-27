@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -88,6 +89,11 @@ fun AdminServerPanel(
     var currentConfig by remember { mutableStateOf(ServerConfigDoc()) }
     var broadcastInput by remember { mutableStateOf("") }
     var maintenanceMsgInput by remember { mutableStateOf("") }
+    var minAppVersionInput by remember { mutableStateOf("0") }
+    var minMgmtVersionInput by remember { mutableStateOf("0") }
+    var forceUpdateMsgInput by remember { mutableStateOf("") }
+    var forceUpdateUrlInput by remember { mutableStateOf("") }
+    var versionFieldsInitialized by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var isPinging by remember { mutableStateOf(false) }
     var lastPingMs by remember { mutableStateOf<Long?>(null) }
@@ -103,8 +109,15 @@ fun AdminServerPanel(
                 if (broadcastInput.isBlank() && cfg.broadcastMessage.isNotBlank()) {
                     broadcastInput = cfg.broadcastMessage
                 }
-                if (maintenanceMsgInput.isBlank() && cfg.maintenanceMessage.isNotBlank()) {
-                    maintenanceMsgInput = cfg.maintenanceMessage
+                if (maintenanceMsgInput.isBlank() && cfg.maintenanceV2Message.isNotBlank()) {
+                    maintenanceMsgInput = cfg.maintenanceV2Message
+                }
+                if (!versionFieldsInitialized) {
+                    minAppVersionInput = cfg.minAppVersionCode.toString()
+                    minMgmtVersionInput = cfg.minManagementVersionCode.toString()
+                    forceUpdateMsgInput = cfg.forceUpdateMessage
+                    forceUpdateUrlInput = cfg.forceUpdateUrl
+                    versionFieldsInitialized = true
                 }
             }
     }
@@ -112,7 +125,7 @@ fun AdminServerPanel(
     val statusColor by animateColorAsState(
         targetValue = when {
             !isCloudConnected -> WarmGoldGlow
-            currentConfig.isMaintenanceMode -> MaterialTheme.colorScheme.error
+            currentConfig.maintenanceV2Enabled -> MaterialTheme.colorScheme.error
             else -> SuccessJade
         },
         label = "serverStatusColor"
@@ -129,7 +142,13 @@ fun AdminServerPanel(
                     maintenanceMessage = nextCfg.maintenanceMessage,
                     forumEnabled = nextCfg.forumEnabled,
                     supportEnabled = nextCfg.supportEnabled,
-                    broadcastMessage = nextCfg.broadcastMessage
+                    broadcastMessage = nextCfg.broadcastMessage,
+                    maintenanceV2Enabled = nextCfg.maintenanceV2Enabled,
+                    maintenanceV2Message = nextCfg.maintenanceV2Message,
+                    minAppVersionCode = nextCfg.minAppVersionCode,
+                    minManagementVersionCode = nextCfg.minManagementVersionCode,
+                    forceUpdateMessage = nextCfg.forceUpdateMessage,
+                    forceUpdateUrl = nextCfg.forceUpdateUrl
                 ).onSuccess {
                     currentConfig = nextCfg
                     feedbackSuccess = okMsg
@@ -173,7 +192,7 @@ fun AdminServerPanel(
                                 Icon(
                                     imageVector = when {
                                         !isCloudConnected -> Icons.Filled.CloudOff
-                                        currentConfig.isMaintenanceMode -> Icons.Filled.Warning
+                                        currentConfig.maintenanceV2Enabled -> Icons.Filled.Warning
                                         else -> Icons.Filled.CloudDone
                                     },
                                     contentDescription = null,
@@ -196,7 +215,7 @@ fun AdminServerPanel(
                                 Text(
                                     text = when {
                                         !isCloudConnected -> "وضع محلي (السيرفر غير مربوط)"
-                                        currentConfig.isMaintenanceMode -> "وضع الصيانة مُفعّل"
+                                        currentConfig.maintenanceV2Enabled -> "وضع الصيانة مُفعّل"
                                         else -> "السيرفر السحابي يعمل مباشرة"
                                     },
                                     style = MaterialTheme.typography.titleSmall,
@@ -229,11 +248,11 @@ fun AdminServerPanel(
                             Text("تفعيل السيرفر السحابي (Google)")
                         }
                     } else {
-                        if (currentConfig.isMaintenanceMode) {
+                        if (currentConfig.maintenanceV2Enabled) {
                             Button(
                                 onClick = {
                                     saveConfig(
-                                        currentConfig.copy(isMaintenanceMode = false),
+                                        currentConfig.copy(maintenanceV2Enabled = false),
                                         "تم إيقاف وضع الصيانة وفتح التطبيق للجميع"
                                     )
                                 },
@@ -374,16 +393,16 @@ fun AdminServerPanel(
                         )
                         HorizontalDivider()
                         ServerToggleRow(
-                            title = "وضع الصيانة",
-                            subtitle = "يُقفل التطبيق الأصلي مؤقتاً برسالة صيانة تظهر لجميع المستخدمين فوراً",
-                            checked = currentConfig.isMaintenanceMode,
+                            title = "وضع الصيانة (V1.0.0(Beta)+)",
+                            subtitle = "يُقفل التطبيق الحالي مؤقتاً برسالة صيانة تظهر لجميع المستخدمين فوراً",
+                            checked = currentConfig.maintenanceV2Enabled,
                             enabled = !isSaving,
                             testTag = "server_toggle_maintenance",
                             onCheckedChange = { enabled ->
                                 saveConfig(
                                     currentConfig.copy(
-                                        isMaintenanceMode = enabled,
-                                        maintenanceMessage = maintenanceMsgInput.trim().ifBlank {
+                                        maintenanceV2Enabled = enabled,
+                                        maintenanceV2Message = maintenanceMsgInput.trim().ifBlank {
                                             "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
                                         }
                                     ),
@@ -392,7 +411,7 @@ fun AdminServerPanel(
                             }
                         )
 
-                        if (currentConfig.isMaintenanceMode) {
+                        if (currentConfig.maintenanceV2Enabled) {
                             OutlinedTextField(
                                 value = maintenanceMsgInput,
                                 onValueChange = { if (it.length <= 400) maintenanceMsgInput = it },
@@ -407,8 +426,8 @@ fun AdminServerPanel(
                                 onClick = {
                                     saveConfig(
                                         currentConfig.copy(
-                                            isMaintenanceMode = true,
-                                            maintenanceMessage = maintenanceMsgInput.trim().ifBlank {
+                                            maintenanceV2Enabled = true,
+                                            maintenanceV2Message = maintenanceMsgInput.trim().ifBlank {
                                                 "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
                                             }
                                         ),
@@ -547,6 +566,155 @@ fun AdminServerPanel(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
+            }
+        }
+
+        // Owner-only: Stop legacy pre-V1.0.0(Beta) builds and enforce minimum version codes
+        if (isCloudConnected && isPrimaryOwner) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.9.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                        .testTag("server_version_control_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                            Text(
+                                text = "إيقاف الإصدارات القديمة والتحديث الإجباري",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        ServerToggleRow(
+                            title = "إيقاف الإصدارات قبل V1.0.0(Beta)",
+                            subtitle = "يقفل فوراً كل النسخ القديمة المثبتة قبل هذا الإصدار دون التأثير على V1.0.0(Beta)",
+                            checked = currentConfig.isMaintenanceMode,
+                            enabled = !isSaving,
+                            testTag = "server_toggle_block_legacy",
+                            onCheckedChange = { enabled ->
+                                saveConfig(
+                                    currentConfig.copy(
+                                        isMaintenanceMode = enabled,
+                                        maintenanceMessage = if (enabled) {
+                                            "تم إيقاف هذا الإصدار القديم من صلاتي. يرجى التحديث إلى الإصدار V1.0.0(Beta) للمتابعة."
+                                        } else {
+                                            currentConfig.maintenanceMessage
+                                        }
+                                    ),
+                                    if (enabled) "تم إيقاف جميع الإصدارات السابقة قبل V1.0.0(Beta)" else "تم إعادة فتح الإصدارات السابقة"
+                                )
+                            }
+                        )
+
+                        HorizontalDivider()
+
+                        Text(
+                            text = "للإصدارات الجديدة (الحد الأدنى لرقم البناء versionCode):",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = minAppVersionInput,
+                                onValueChange = { value ->
+                                    minAppVersionInput = value.filter { it.isDigit() }.take(7)
+                                },
+                                label = { Text("صلاتي") },
+                                supportingText = { Text("0 = بدون قفل") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("server_min_app_version_input")
+                            )
+                            OutlinedTextField(
+                                value = minMgmtVersionInput,
+                                onValueChange = { value ->
+                                    minMgmtVersionInput = value.filter { it.isDigit() }.take(7)
+                                },
+                                label = { Text("الإدارة") },
+                                supportingText = { Text("الحالي: ${BuildConfig.VERSION_CODE}") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("server_min_mgmt_version_input")
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = forceUpdateMsgInput,
+                            onValueChange = { if (it.length <= 400) forceUpdateMsgInput = it },
+                            label = { Text("رسالة التحديث الإجباري") },
+                            placeholder = { Text("مثال: يرجى التحديث إلى أحدث إصدار للمتابعة") },
+                            maxLines = 3,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("server_force_update_msg_input")
+                        )
+
+                        OutlinedTextField(
+                            value = forceUpdateUrlInput,
+                            onValueChange = { if (it.length <= 500) forceUpdateUrlInput = it },
+                            label = { Text("رابط التحديث (HTTPS، اختياري)") },
+                            placeholder = { Text("https://github.com/.../releases/latest") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("server_force_update_url_input")
+                        )
+
+                        Button(
+                            onClick = {
+                                val nextMinApp = minAppVersionInput.toIntOrNull() ?: 0
+                                val rawMinMgmt = minMgmtVersionInput.toIntOrNull() ?: 0
+                                if (rawMinMgmt > BuildConfig.VERSION_CODE) {
+                                    feedbackError = "لا يمكن تعيين الحد الأدنى لتطبيق الإدارة أعلى من إصدارك الحالي (${BuildConfig.VERSION_CODE}) حتى لا يُقفل جهازك."
+                                    return@Button
+                                }
+                                val trimmedUrl = forceUpdateUrlInput.trim()
+                                if (trimmedUrl.isNotEmpty() && !trimmedUrl.startsWith("https://")) {
+                                    feedbackError = "رابط التحديث يجب أن يبدأ بـ https://"
+                                    return@Button
+                                }
+                                saveConfig(
+                                    currentConfig.copy(
+                                        minAppVersionCode = nextMinApp,
+                                        minManagementVersionCode = rawMinMgmt,
+                                        forceUpdateMessage = forceUpdateMsgInput.trim(),
+                                        forceUpdateUrl = trimmedUrl
+                                    ),
+                                    "تم حفظ إعدادات إيقاف الإصدارات القديمة والتحديث الإجباري"
+                                )
+                            },
+                            enabled = !isSaving,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("server_save_version_control_button")
+                        ) {
+                            Text("حفظ إعدادات الإصدارات", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         }
 

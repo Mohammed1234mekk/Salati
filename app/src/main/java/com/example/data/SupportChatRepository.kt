@@ -107,6 +107,7 @@ data class AdminMemberDoc(
     val displayName: String = "",
     val phone: String = "",
     val photoUrl: String? = null,
+    val role: String = ROLE_ADMIN,
     val suspended: Boolean = false,
     val accountCreated: Boolean = false,
     val activatedUid: String = "",
@@ -114,7 +115,17 @@ data class AdminMemberDoc(
     val addedByUid: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
-)
+) {
+    fun effectiveRole(): String =
+        if (role.equals(ROLE_MANAGER, ignoreCase = true)) ROLE_MANAGER else ROLE_ADMIN
+
+    fun isManager(): Boolean = effectiveRole() == ROLE_MANAGER
+
+    companion object {
+        const val ROLE_ADMIN = "ADMIN"
+        const val ROLE_MANAGER = "MANAGER"
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -131,7 +142,18 @@ data class AdminRequestDoc(
 )
 
 sealed class AdminAccessCheck {
-    data class VerifiedAdmin(val isPrimaryOwner: Boolean) : AdminAccessCheck()
+    data class VerifiedAdmin(
+        val isPrimaryOwner: Boolean,
+        val isManager: Boolean = false
+    ) : AdminAccessCheck() {
+        val hasManagementPrivileges: Boolean get() = isPrimaryOwner || isManager
+        val roleLabelAr: String
+            get() = when {
+                isPrimaryOwner -> "المالك الأساسي"
+                isManager -> "مدير"
+                else -> "مشرف"
+            }
+    }
     data object EmailVerificationRequired : AdminAccessCheck()
     data object Suspended : AdminAccessCheck()
     data object NotAuthorized : AdminAccessCheck()
@@ -591,15 +613,22 @@ class SupportChatRepository(
                 return if (isSuspendedOnServer) AdminAccessCheck.Suspended else AdminAccessCheck.NotAuthorized
             }
 
-            val isOwnerOnServer = if (hasOwnerClaim || isVerifiedOwnerEmail) {
+            val isOwnerOnServer = hasOwnerClaim || isVerifiedOwnerEmail
+            val hasManagerClaim = claims["role"] == "manager" || claims["manager"] == true
+            val isManagerOnServer = if (isOwnerOnServer) {
+                false
+            } else if (hasManagerClaim) {
+                true
+            } else if (refreshedUser.isEmailVerified && email.isNotBlank()) {
                 try {
-                    db.collection("admins").limit(1).get(Source.SERVER).await()
-                    true
+                    val ownDoc = db.collection("admins").document(email).get(Source.SERVER).await()
+                    ownDoc.exists() &&
+                        ownDoc.getBoolean("suspended") != true &&
+                        ownDoc.getString("role").equals(AdminMemberDoc.ROLE_MANAGER, ignoreCase = true)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: FirebaseFirestoreException) {
-                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) false
-                    else throw e
+                } catch (_: Exception) {
+                    false
                 }
             } else {
                 false
@@ -609,12 +638,18 @@ class SupportChatRepository(
                 runCatching { recordSelfAdminActivation(refreshedUser.uid, email) }
             }
 
-            // Ensure server-issued custom claims (`owner`/`admin`/`role`) are populated for Firebase Storage rules
-            if ((isOwnerOnServer && !hasOwnerClaim) || (!isOwnerOnServer && !hasAdminClaim)) {
+            // Ensure server-issued custom claims (`owner`/`admin`/`manager`/`role`) are populated for Firebase Storage rules
+            if ((isOwnerOnServer && !hasOwnerClaim) ||
+                (isManagerOnServer && !hasManagerClaim) ||
+                (!isOwnerOnServer && !isManagerOnServer && !hasAdminClaim)
+            ) {
                 runCatching { trySyncAdminCustomClaims() }
             }
 
-            AdminAccessCheck.VerifiedAdmin(isPrimaryOwner = isOwnerOnServer)
+            AdminAccessCheck.VerifiedAdmin(
+                isPrimaryOwner = isOwnerOnServer,
+                isManager = isManagerOnServer
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -761,7 +796,9 @@ class SupportChatRepository(
         rawEmail: String,
         rawPhone: String,
         photoUrl: String? = null,
-        suspended: Boolean = false
+        suspended: Boolean = false,
+        role: String = AdminMemberDoc.ROLE_ADMIN,
+        updateRole: Boolean = false
     ): Result<Unit> {
         val email = rawEmail.trim().lowercase()
         val path = "admins/$email"
@@ -771,6 +808,11 @@ class SupportChatRepository(
             val cleanPhone = rawPhone.trim().replace(Regex("\\s+"), " ")
             val cleanPhoto = photoUrl?.trim().orEmpty()
                 .takeIf { it.startsWith("https://") && it.length <= 500 }.orEmpty()
+            val safeRole = if (role.equals(AdminMemberDoc.ROLE_MANAGER, ignoreCase = true)) {
+                AdminMemberDoc.ROLE_MANAGER
+            } else {
+                AdminMemberDoc.ROLE_ADMIN
+            }
             require(cleanName.isNotEmpty()) { "أدخل اسم المشرف" }
             require(email.matches(Regex("^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"))) { "بريد إلكتروني غير صحيح" }
             require(email != PRIMARY_OWNER_EMAIL.lowercase()) { "هذا الحساب هو المالك الرئيسي بالفعل" }
@@ -785,6 +827,7 @@ class SupportChatRepository(
                         "displayName" to cleanName,
                         "phone" to cleanPhone,
                         "photoUrl" to cleanPhoto,
+                        "role" to safeRole,
                         "suspended" to suspended,
                         "accountCreated" to false,
                         "addedByUid" to ownerUid,
@@ -796,9 +839,12 @@ class SupportChatRepository(
                 val updates = mutableMapOf<String, Any>(
                     "displayName" to cleanName,
                     "phone" to cleanPhone,
-                    "suspended" to suspended,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (updateRole) updates["role"] = safeRole
+                if (suspended != (existing.getBoolean("suspended") == true)) {
+                    updates["suspended"] = suspended
+                }
                 if (cleanPhoto.isNotEmpty()) updates["photoUrl"] = cleanPhoto
                 ref.update(updates).await()
             }
@@ -812,11 +858,62 @@ class SupportChatRepository(
         }
     }
 
+    suspend fun updateAdminRole(
+        rawEmail: String,
+        newRole: String,
+        targetUid: String? = null
+    ): Result<Unit> {
+        val email = rawEmail.trim().lowercase()
+        val path = "admins/$email"
+        return try {
+            requirePrimaryOwner()
+            require(email != PRIMARY_OWNER_EMAIL.lowercase()) { "لا يمكن تغيير صلاحية المالك الرئيسي" }
+            val safeRole = if (newRole.equals(AdminMemberDoc.ROLE_MANAGER, ignoreCase = true)) {
+                AdminMemberDoc.ROLE_MANAGER
+            } else {
+                AdminMemberDoc.ROLE_ADMIN
+            }
+            val ref = db.collection("admins").document(email)
+            val snap = ref.get(Source.SERVER).await()
+            if (!snap.exists()) throw IllegalStateException("حساب الإدارة غير موجود")
+
+            ref.update(
+                mapOf(
+                    "role" to safeRole,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val resolvedUid = targetUid?.trim()?.takeIf { it.isNotBlank() }
+                ?: snap.getString("activatedUid")?.trim()?.takeIf { it.isNotBlank() }
+                ?: findAdminRequestUidByEmail(email)
+            if (!resolvedUid.isNullOrBlank()) {
+                runCatching { grantVerifiedBadge(resolvedUid, safeRole) }
+            }
+            runCatching {
+                val roleLabel = if (safeRole == AdminMemberDoc.ROLE_MANAGER) "مدير" else "مشرف"
+                writeAdminAuditLog(
+                    action = "ADMIN_ROLE_CHANGED",
+                    targetEmail = email,
+                    targetName = snap.getString("displayName").orEmpty().ifBlank { email.substringBefore("@") },
+                    details = "عدّل المالك صلاحية الحساب إلى $roleLabel"
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateApprovedAdminEmail(
         oldRawEmail: String,
         newRawEmail: String,
         displayName: String,
-        rawPhone: String
+        rawPhone: String,
+        role: String? = null
     ): Result<Unit> {
         val oldEmail = oldRawEmail.trim().lowercase()
         val newEmail = newRawEmail.trim().lowercase()
@@ -835,14 +932,30 @@ class SupportChatRepository(
             val oldSnap = oldRef.get().await()
             if (!oldSnap.exists()) throw IllegalStateException("البريد الإلكتروني غير موجود")
 
+            val effectiveRole = when {
+                role != null && role.equals(AdminMemberDoc.ROLE_MANAGER, ignoreCase = true) -> AdminMemberDoc.ROLE_MANAGER
+                role != null -> AdminMemberDoc.ROLE_ADMIN
+                oldSnap.getString("role").equals(AdminMemberDoc.ROLE_MANAGER, ignoreCase = true) -> AdminMemberDoc.ROLE_MANAGER
+                else -> AdminMemberDoc.ROLE_ADMIN
+            }
+
             if (oldEmail == newEmail) {
-                oldRef.update(
-                    mapOf(
-                        "displayName" to cleanName,
-                        "phone" to cleanPhone,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val updates = mutableMapOf<String, Any>(
+                    "displayName" to cleanName,
+                    "phone" to cleanPhone,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (role != null) {
+                    updates["role"] = effectiveRole
+                }
+                oldRef.update(updates).await()
+                if (role != null) {
+                    val targetUid = oldSnap.getString("activatedUid")?.takeIf { it.isNotBlank() }
+                        ?: findAdminRequestUidByEmail(oldEmail)
+                    if (!targetUid.isNullOrBlank()) {
+                        runCatching { grantVerifiedBadge(targetUid, effectiveRole) }
+                    }
+                }
                 return Result.success(Unit)
             }
 
@@ -853,6 +966,7 @@ class SupportChatRepository(
                 "displayName" to cleanName,
                 "phone" to cleanPhone,
                 "photoUrl" to photoUrl,
+                "role" to effectiveRole,
                 "suspended" to suspended,
                 "accountCreated" to false,
                 "addedByUid" to ownerUid,
@@ -1263,7 +1377,7 @@ class SupportChatRepository(
                     snapshot.documents
                         .filter { doc ->
                             val role = doc.getString("role")
-                            role == "OWNER" || role == "ADMIN"
+                            role == "OWNER" || role == "MANAGER" || role == "ADMIN"
                         }
                         .map { it.id }
                         .toSet()
@@ -1280,7 +1394,11 @@ class SupportChatRepository(
 
     suspend fun grantVerifiedBadge(userId: String, role: String = "ADMIN"): Result<Unit> {
         val cleanUid = userId.trim()
-        val safeRole = if (role == "OWNER") "OWNER" else "ADMIN"
+        val safeRole = when (role.trim().uppercase()) {
+            "OWNER" -> "OWNER"
+            AdminMemberDoc.ROLE_MANAGER -> AdminMemberDoc.ROLE_MANAGER
+            else -> AdminMemberDoc.ROLE_ADMIN
+        }
         val path = "verifiedAdmins/$cleanUid"
         return try {
             requirePrimaryOwner()
@@ -1329,20 +1447,31 @@ class SupportChatRepository(
     }
 
     /**
-     * Reconciles /verifiedAdmins with adminRequests so pre-existing approved admins
-     * receive the blue badge and any rejected/suspended/pending accounts have it removed.
+     * Reconciles /verifiedAdmins with adminRequests so pre-existing approved admins/managers
+     * receive the blue badge matching their role and any rejected/suspended/pending accounts have it removed.
      */
     suspend fun syncVerifiedBadgesWithRequests(requests: List<AdminRequestDoc>) {
         val ownerUid = runCatching { requirePrimaryOwner() }.getOrNull() ?: return
         val existingSnap = runCatching { db.collection("verifiedAdmins").get().await() }.getOrNull() ?: return
-        val existingIds = existingSnap.documents.map { it.id }.toSet()
+        val existingRoles = existingSnap.documents.associate { it.id to it.getString("role").orEmpty().uppercase() }
+        val adminsSnap = runCatching { db.collection("admins").get().await() }.getOrNull()
+        val adminRoleByEmail = adminsSnap?.documents?.associate { doc ->
+            doc.id.trim().lowercase() to if (doc.getString("role").equals(AdminMemberDoc.ROLE_MANAGER, ignoreCase = true)) {
+                AdminMemberDoc.ROLE_MANAGER
+            } else {
+                AdminMemberDoc.ROLE_ADMIN
+            }
+        }.orEmpty()
         for (req in requests) {
             val uid = req.userId.trim()
             if (uid.isBlank() || uid == ownerUid) continue
             val isApproved = req.status.equals("APPROVED", ignoreCase = true)
-            if (isApproved && uid !in existingIds) {
-                runCatching { grantVerifiedBadge(uid, "ADMIN") }
-            } else if (!isApproved && uid in existingIds) {
+            val desiredRole = adminRoleByEmail[req.email.trim().lowercase()]
+                ?: existingRoles[uid]?.takeIf { it == AdminMemberDoc.ROLE_MANAGER || it == AdminMemberDoc.ROLE_ADMIN }
+                ?: AdminMemberDoc.ROLE_ADMIN
+            if (isApproved && existingRoles[uid] != desiredRole) {
+                runCatching { grantVerifiedBadge(uid, desiredRole) }
+            } else if (!isApproved && uid in existingRoles) {
                 runCatching { revokeVerifiedBadge(uid) }
             }
         }
@@ -1504,16 +1633,26 @@ class SupportChatRepository(
         )
     }
 
-    suspend fun approveAdminRequest(request: AdminRequestDoc): Result<Unit> {
+    suspend fun approveAdminRequest(
+        request: AdminRequestDoc,
+        role: String = AdminMemberDoc.ROLE_ADMIN
+    ): Result<Unit> {
         val path = "adminRequests/${request.userId}"
         return try {
             requirePrimaryOwner()
+            val safeRole = if (role.equals(AdminMemberDoc.ROLE_MANAGER, ignoreCase = true)) {
+                AdminMemberDoc.ROLE_MANAGER
+            } else {
+                AdminMemberDoc.ROLE_ADMIN
+            }
             val addResult = addOrUpdateAdmin(
                 displayName = request.displayName,
                 rawEmail = request.email,
                 rawPhone = request.phone,
                 photoUrl = request.photoUrl,
-                suspended = false
+                suspended = false,
+                role = safeRole,
+                updateRole = (safeRole == AdminMemberDoc.ROLE_MANAGER)
             )
             if (addResult.isFailure) return addResult
 
@@ -1526,7 +1665,7 @@ class SupportChatRepository(
                     )
                 )
                 .await()
-            grantVerifiedBadge(request.userId, "ADMIN")
+            grantVerifiedBadge(request.userId, safeRole)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

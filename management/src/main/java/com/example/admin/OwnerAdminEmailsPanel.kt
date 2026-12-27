@@ -36,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,22 +62,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AdminMemberDoc
 import com.example.ui.theme.SuccessJade
+import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.WarmGoldGlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Owner-only "إدارة إيميلات الأدمن" panel allowing the Primary Owner to pre-approve,
- * edit, suspend, or delete Admin emails and inspect whether each email has activated
- * its account, linked Admin name, added date, and first sign-in timestamp.
+ * Approved admin emails panel:
+ * - Primary Owner can add/edit/change role (مشرف / مدير), suspend, or delete any account.
+ * - Manager can add new normal supervisors (مشرف) and edit their name/phone only.
  */
 @Composable
 fun OwnerAdminEmailsPanel(
     cloudAdmins: List<AdminMemberDoc>,
     isActionBusy: Boolean,
-    onAddEmail: (displayName: String, email: String, phone: String) -> Unit,
-    onEditEmail: (oldEmail: String, newEmail: String, displayName: String, phone: String) -> Unit,
+    isPrimaryOwner: Boolean = false,
+    onAddEmail: (displayName: String, email: String, phone: String, role: String) -> Unit,
+    onEditEmail: (oldEmail: String, newEmail: String, displayName: String, phone: String, role: String?) -> Unit,
     onDeleteEmail: (email: String) -> Unit,
     onToggleSuspended: (email: String, suspended: Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -226,13 +229,32 @@ fun OwnerAdminEmailsPanel(
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = doc.displayName.ifBlank { doc.email.substringBefore("@") },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = doc.displayName.ifBlank { doc.email.substringBefore("@") },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    val roleColor = if (doc.isManager()) WarmGoldGlow else VerifiedBlue
+                                    Surface(
+                                        color = roleColor.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(50.dp)
+                                    ) {
+                                        Text(
+                                            text = if (doc.isManager()) "مدير" else "مشرف",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = roleColor,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = doc.email,
                                     style = MaterialTheme.typography.bodySmall,
@@ -295,58 +317,69 @@ fun OwnerAdminEmailsPanel(
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                onClick = { onToggleSuspended(doc.email, !doc.suspended) },
-                                enabled = !isActionBusy,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("approved_email_toggle_${doc.email}")
+                        val canEditThis = isPrimaryOwner || !doc.isManager()
+                        if (isPrimaryOwner || canEditThis) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = if (doc.suspended) "إعادة التفعيل" else "إيقاف مؤقت",
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
-                            IconButton(
-                                onClick = { editingDoc = doc },
-                                enabled = !isActionBusy,
-                                modifier = Modifier.testTag("approved_email_edit_${doc.email}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Edit,
-                                    contentDescription = "تعديل البريد المعتمد",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { onDeleteEmail(doc.email) },
-                                enabled = !isActionBusy,
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("approved_email_delete_${doc.email}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Delete,
-                                    contentDescription = "إلغاء الأدمن",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "إلغاء الأدمن",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                if (isPrimaryOwner) {
+                                    OutlinedButton(
+                                        onClick = { onToggleSuspended(doc.email, !doc.suspended) },
+                                        enabled = !isActionBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("approved_email_toggle_${doc.email}")
+                                    ) {
+                                        Text(
+                                            text = if (doc.suspended) "إعادة التفعيل" else "إيقاف مؤقت",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                } else {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                                if (canEditThis) {
+                                    IconButton(
+                                        onClick = { editingDoc = doc },
+                                        enabled = !isActionBusy,
+                                        modifier = Modifier.testTag("approved_email_edit_${doc.email}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Edit,
+                                            contentDescription = "تعديل بيانات المشرف",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                if (isPrimaryOwner) {
+                                    OutlinedButton(
+                                        onClick = { onDeleteEmail(doc.email) },
+                                        enabled = !isActionBusy,
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error
+                                        ),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("approved_email_delete_${doc.email}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = "إلغاء الأدمن",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = "إلغاء الأدمن",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -357,31 +390,43 @@ fun OwnerAdminEmailsPanel(
 
     if (showAddDialog) {
         ApprovedEmailEditorDialog(
-            title = "إضافة بريد أدمن معتمد",
+            title = if (isPrimaryOwner) "إضافة بريد إدارة معتمد" else "إضافة مشرف جديد",
             initialName = "",
             initialEmail = "",
             initialPhone = "",
+            initialRole = AdminMemberDoc.ROLE_ADMIN,
+            allowRoleSelection = isPrimaryOwner,
+            allowEmailEdit = true,
             confirmLabel = "إضافة واعتماد",
             onDismiss = { showAddDialog = false },
-            onConfirm = { name, email, phone ->
+            onConfirm = { name, email, phone, role ->
                 showAddDialog = false
-                onAddEmail(name, email, phone)
+                onAddEmail(name, email, phone, if (isPrimaryOwner) role else AdminMemberDoc.ROLE_ADMIN)
             }
         )
     }
 
     editingDoc?.let { target ->
         ApprovedEmailEditorDialog(
-            title = "تعديل البريد المعتمد",
+            title = if (isPrimaryOwner) "تعديل بيانات وصلاحية الحساب" else "تعديل بيانات المشرف",
             initialName = target.displayName,
             initialEmail = target.email,
             initialPhone = target.phone,
+            initialRole = target.effectiveRole(),
+            allowRoleSelection = isPrimaryOwner,
+            allowEmailEdit = isPrimaryOwner,
             confirmLabel = "حفظ التعديل",
             onDismiss = { editingDoc = null },
-            onConfirm = { name, email, phone ->
+            onConfirm = { name, email, phone, role ->
                 val old = target.email
                 editingDoc = null
-                onEditEmail(old, email, name, phone)
+                onEditEmail(
+                    old,
+                    if (isPrimaryOwner) email else old,
+                    name,
+                    phone,
+                    if (isPrimaryOwner) role else null
+                )
             }
         )
     }
@@ -424,13 +469,25 @@ private fun ApprovedEmailEditorDialog(
     initialName: String,
     initialEmail: String,
     initialPhone: String,
+    initialRole: String = AdminMemberDoc.ROLE_ADMIN,
+    allowRoleSelection: Boolean = false,
+    allowEmailEdit: Boolean = true,
     confirmLabel: String,
     onDismiss: () -> Unit,
-    onConfirm: (displayName: String, email: String, phone: String) -> Unit
+    onConfirm: (displayName: String, email: String, phone: String, role: String) -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
     var email by remember { mutableStateOf(initialEmail) }
     var phone by remember { mutableStateOf(initialPhone) }
+    var selectedRole by remember {
+        mutableStateOf(
+            if (initialRole.equals(AdminMemberDoc.ROLE_MANAGER, ignoreCase = true)) {
+                AdminMemberDoc.ROLE_MANAGER
+            } else {
+                AdminMemberDoc.ROLE_ADMIN
+            }
+        )
+    }
     var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -440,7 +497,8 @@ private fun ApprovedEmailEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = email,
-                    onValueChange = { if (it.length <= 160) { email = it; error = null } },
+                    onValueChange = { if (allowEmailEdit && it.length <= 160) { email = it; error = null } },
+                    enabled = allowEmailEdit,
                     label = { Text("البريد الإلكتروني المعتمد") },
                     leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
@@ -473,6 +531,51 @@ private fun ApprovedEmailEditorDialog(
                         .fillMaxWidth()
                         .testTag("approved_email_phone_input")
                 )
+                if (allowRoleSelection) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "الصلاحية (المالك فقط)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = selectedRole == AdminMemberDoc.ROLE_ADMIN,
+                                onClick = { selectedRole = AdminMemberDoc.ROLE_ADMIN },
+                                label = { Text("مشرف (عادي)") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("approved_email_role_admin")
+                            )
+                            FilterChip(
+                                selected = selectedRole == AdminMemberDoc.ROLE_MANAGER,
+                                onClick = { selectedRole = AdminMemberDoc.ROLE_MANAGER },
+                                label = { Text("مدير") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("approved_email_role_manager")
+                            )
+                        }
+                        Text(
+                            text = if (selectedRole == AdminMemberDoc.ROLE_MANAGER) {
+                                "المدير لديه صلاحيات المالك وإضافة مشرفين عاديين فقط، ولا يمكنه إضافة مدراء أو حذف أي مشرف أو مدير."
+                            } else {
+                                "المشرف العادي يتعامل مع الرسائل والمنتدى وحالة السيرفر فقط، ولا يمكنه إضافة أحد."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "سيتم اعتماده بصلاحية: مشرف (عادي)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 error?.let {
                     Text(
                         text = it,
@@ -495,7 +598,12 @@ private fun ApprovedEmailEditorDialog(
                             error = "رقم الهاتف غير صحيح."
                         }
                         else -> {
-                            onConfirm(name.trim().ifBlank { cleanEmail.substringBefore("@") }, cleanEmail, cleanPhone)
+                            onConfirm(
+                                name.trim().ifBlank { cleanEmail.substringBefore("@") },
+                                cleanEmail,
+                                cleanPhone,
+                                if (allowRoleSelection) selectedRole else AdminMemberDoc.ROLE_ADMIN
+                            )
                         }
                     }
                 },

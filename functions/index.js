@@ -27,7 +27,29 @@ function assertPrimaryOwner(auth) {
   if (!isOwner) {
     throw new HttpsError("permission-denied", "Strictly Primary Owner only.");
   }
-  return { uid: auth.uid, email };
+  return { uid: auth.uid, email, actorRole: "OWNER" };
+}
+
+async function assertManagerOrOwner(auth) {
+  if (!auth) {
+    throw new HttpsError("unauthenticated", "Authentication required.");
+  }
+  const email = (auth.token.email || "").trim().toLowerCase();
+  const isOwner = auth.token.owner === true ||
+    (auth.token.email_verified === true && email === PRIMARY_OWNER_EMAIL);
+  if (isOwner) {
+    return { uid: auth.uid, email, isOwner: true, actorRole: "OWNER" };
+  }
+  if (auth.token.email_verified === true && email) {
+    const snap = await db().collection("admins").doc(email).get();
+    if (snap.exists && snap.data()?.suspended !== true && snap.data()?.role === "MANAGER") {
+      return { uid: auth.uid, email, isOwner: false, actorRole: "MANAGER" };
+    }
+  }
+  if (auth.token.manager === true || auth.token.role === "manager") {
+    return { uid: auth.uid, email, isOwner: false, actorRole: "MANAGER" };
+  }
+  throw new HttpsError("permission-denied", "Primary Owner or Manager access required.");
 }
 
 function normalizeEmail(raw) {
@@ -100,7 +122,8 @@ exports.requestAdminPasswordReset = onCall(async (request) => {
  * 2) Primary Owner approves or rejects a pending admin password reset request.
  */
 exports.reviewAdminPasswordReset = onCall(async (request) => {
-  const owner = assertPrimaryOwner(request.auth);
+  const actor = await assertManagerOrOwner(request.auth);
+  const actorLabel = actor.isOwner ? "المالك الأساسي" : "المدير";
   const requestId = String(request.data?.requestId || "").trim();
   const decision = String(request.data?.decision || "").trim().toUpperCase();
   const rejectionNote = String(request.data?.rejectionNote || "").trim().slice(0, 200);
@@ -121,7 +144,7 @@ exports.reviewAdminPasswordReset = onCall(async (request) => {
   if (existing.status !== "PENDING") {
     throw new HttpsError("failed-precondition", "Request has already been reviewed.");
   }
-  if (existing.email === owner.email) {
+  if (existing.email === actor.email) {
     throw new HttpsError("permission-denied", "Cannot self-approve password reset.");
   }
 
@@ -129,8 +152,8 @@ exports.reviewAdminPasswordReset = onCall(async (request) => {
     const expiresAt = Timestamp.fromMillis(Date.now() + APPROVAL_TTL_MINUTES * 60 * 1000);
     await ref.update({
       status: "APPROVED",
-      reviewedByUid: owner.uid,
-      reviewedByEmail: owner.email,
+      reviewedByUid: actor.uid,
+      reviewedByEmail: actor.email,
       reviewedAt: FieldValue.serverTimestamp(),
       expiresAt,
       updatedAt: FieldValue.serverTimestamp(),
@@ -140,18 +163,18 @@ exports.reviewAdminPasswordReset = onCall(async (request) => {
       requestId,
       targetEmail: existing.email,
       targetName: existing.adminName || "",
-      actorUid: owner.uid,
-      actorEmail: owner.email,
-      actorRole: "OWNER",
-      details: `وافق المالك الأساسي (صلاحية ${APPROVAL_TTL_MINUTES} دقيقة)`,
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      actorRole: actor.actorRole,
+      details: `وافق ${actorLabel} (صلاحية ${APPROVAL_TTL_MINUTES} دقيقة)`,
     });
     return { status: "APPROVED", expiresAtMillis: expiresAt.toMillis() };
   }
 
   const updates = {
     status: "REJECTED",
-    reviewedByUid: owner.uid,
-    reviewedByEmail: owner.email,
+    reviewedByUid: actor.uid,
+    reviewedByEmail: actor.email,
     reviewedAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
   };
@@ -163,12 +186,12 @@ exports.reviewAdminPasswordReset = onCall(async (request) => {
     requestId,
     targetEmail: existing.email,
     targetName: existing.adminName || "",
-    actorUid: owner.uid,
-    actorEmail: owner.email,
-    actorRole: "OWNER",
+    actorUid: actor.uid,
+    actorEmail: actor.email,
+    actorRole: actor.actorRole,
     details: rejectionNote
-      ? `رفض المالك الأساسي الطلب: ${rejectionNote}`
-      : "رفض المالك الأساسي طلب إعادة تعيين كلمة المرور",
+      ? `رفض ${actorLabel} الطلب: ${rejectionNote}`
+      : `رفض ${actorLabel} طلب إعادة تعيين كلمة المرور`,
   });
   return { status: "REJECTED" };
 });
@@ -316,6 +339,8 @@ exports.claimApprovedAdminRole = onCall(async (request) => {
   }
 
   const existing = snap.data() || {};
+  const assignedRole = existing.role === "MANAGER" ? "MANAGER" : "ADMIN";
+  const claimRole = assignedRole === "MANAGER" ? "manager" : "admin";
   const updates = {
     accountCreated: true,
     activatedUid: request.auth.uid,
@@ -327,12 +352,16 @@ exports.claimApprovedAdminRole = onCall(async (request) => {
   await adminRef.update(updates);
   await db().collection("verifiedAdmins").doc(request.auth.uid).set({
     userId: request.auth.uid,
-    role: "ADMIN",
+    role: assignedRole,
     updatedAt: FieldValue.serverTimestamp(),
   }, { merge: true });
-  await admin.auth().setCustomUserClaims(request.auth.uid, { admin: true, role: "admin" });
+  await admin.auth().setCustomUserClaims(request.auth.uid, {
+    admin: true,
+    manager: assignedRole === "MANAGER",
+    role: claimRole,
+  });
 
-  return { role: "ADMIN", activated: true };
+  return { role: assignedRole, activated: true };
 });
 
 /**
@@ -340,7 +369,7 @@ exports.claimApprovedAdminRole = onCall(async (request) => {
  * On DELETE, immediately revokes Firebase Auth refresh tokens and removes custom claims.
  */
 exports.manageApprovedAdminEmail = onCall(async (request) => {
-  const owner = assertPrimaryOwner(request.auth);
+  const actor = await assertManagerOrOwner(request.auth);
   const action = String(request.data?.action || "").trim().toUpperCase();
 
   if (action === "ADD") {
@@ -348,16 +377,26 @@ exports.manageApprovedAdminEmail = onCall(async (request) => {
     if (email === PRIMARY_OWNER_EMAIL) {
       throw new HttpsError("invalid-argument", "Primary owner is already permanently authorized.");
     }
+    const requestedRole = String(request.data?.role || "ADMIN").trim().toUpperCase() === "MANAGER" ? "MANAGER" : "ADMIN";
+    if (!actor.isOwner && requestedRole === "MANAGER") {
+      throw new HttpsError("permission-denied", "Only the Primary Owner can add a Manager.");
+    }
+    const existingSnap = await db().collection("admins").doc(email).get();
+    if (!actor.isOwner && existingSnap.exists && existingSnap.data()?.role === "MANAGER") {
+      throw new HttpsError("permission-denied", "Only the Primary Owner can modify a Manager.");
+    }
     const displayName = String(request.data?.displayName || email.split("@")[0]).trim().slice(0, 80);
     const phone = String(request.data?.phone || "").trim().slice(0, 24);
+    const role = actor.isOwner ? requestedRole : "ADMIN";
     const batch = db().batch();
     batch.set(db().collection("admins").doc(email), {
       email,
       displayName: displayName || email.split("@")[0],
       phone,
+      role,
       suspended: false,
       accountCreated: false,
-      addedByUid: owner.uid,
+      addedByUid: actor.uid,
       createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp(),
     }, { merge: true });
@@ -366,7 +405,7 @@ exports.manageApprovedAdminEmail = onCall(async (request) => {
       updatedAt: FieldValue.serverTimestamp(),
     });
     await batch.commit();
-    return { ok: true, email };
+    return { ok: true, email, role };
   }
 
   if (action === "EDIT") {
@@ -375,14 +414,27 @@ exports.manageApprovedAdminEmail = onCall(async (request) => {
     if (oldEmail === PRIMARY_OWNER_EMAIL || newEmail === PRIMARY_OWNER_EMAIL) {
       throw new HttpsError("invalid-argument", "Cannot modify primary owner email.");
     }
+    if (!actor.isOwner && newEmail !== oldEmail) {
+      throw new HttpsError("permission-denied", "Only the Primary Owner can replace an approved email.");
+    }
     const oldRef = db().collection("admins").doc(oldEmail);
     const oldSnap = await oldRef.get();
     if (!oldSnap.exists) {
       throw new HttpsError("not-found", "Approved email not found.");
     }
     const oldData = oldSnap.data() || {};
+    if (!actor.isOwner && oldData.role === "MANAGER") {
+      throw new HttpsError("permission-denied", "Only the Primary Owner can modify a Manager.");
+    }
     const displayName = String(request.data?.displayName || oldData.displayName || newEmail.split("@")[0]).trim().slice(0, 80);
     const phone = String(request.data?.phone ?? oldData.phone ?? "").trim().slice(0, 24);
+    const requestedRole = request.data?.role ? String(request.data.role).trim().toUpperCase() : null;
+    if (!actor.isOwner && requestedRole && requestedRole !== (oldData.role || "ADMIN")) {
+      throw new HttpsError("permission-denied", "Only the Primary Owner can change roles.");
+    }
+    const nextRole = actor.isOwner && requestedRole === "MANAGER"
+      ? "MANAGER"
+      : (actor.isOwner && requestedRole === "ADMIN" ? "ADMIN" : (oldData.role === "MANAGER" ? "MANAGER" : "ADMIN"));
 
     const batch = db().batch();
     batch.set(db().collection("admins").doc(newEmail), {
@@ -390,6 +442,7 @@ exports.manageApprovedAdminEmail = onCall(async (request) => {
       email: newEmail,
       displayName,
       phone,
+      role: nextRole,
       updatedAt: FieldValue.serverTimestamp(),
     });
     batch.set(db().collection("approvedAdminEmails").doc(sha256Hex(newEmail)), {
@@ -401,10 +454,11 @@ exports.manageApprovedAdminEmail = onCall(async (request) => {
       batch.delete(db().collection("approvedAdminEmails").doc(sha256Hex(oldEmail)));
     }
     await batch.commit();
-    return { ok: true, email: newEmail };
+    return { ok: true, email: newEmail, role: nextRole };
   }
 
   if (action === "DELETE") {
+    const owner = assertPrimaryOwner(request.auth);
     const email = normalizeEmail(request.data?.email);
     const reassignToUid = String(request.data?.reassignToUid || "").trim().slice(0, 128);
     const reassignToName = String(request.data?.reassignToName || "").trim().slice(0, 80);
@@ -555,7 +609,7 @@ function parseOptionalFixedTime(raw) {
  * Writes /appConfig/prayerOverrides and appends an immutable securityAuditLogs entry atomically.
  */
 exports.updatePrayerAndHijriSettings = onCall(async (request) => {
-  const owner = assertPrimaryOwner(request.auth);
+  const actor = await assertManagerOrOwner(request.auth);
   const data = request.data || {};
 
   const defaultCalculationMethod = String(data.defaultCalculationMethod || "").trim();
@@ -602,8 +656,8 @@ exports.updatePrayerAndHijriSettings = onCall(async (request) => {
     defaultCalculationMethod,
     defaultAsrMadhab,
     manualRefreshSeq,
-    updatedByUid: owner.uid,
-    updatedByEmail: owner.email.slice(0, 160),
+    updatedByUid: actor.uid,
+    updatedByEmail: actor.email.slice(0, 160),
     updatedAt: FieldValue.serverTimestamp(),
   };
 
@@ -617,11 +671,11 @@ exports.updatePrayerAndHijriSettings = onCall(async (request) => {
   batch.set(logRef, {
     action: auditAction,
     requestId: cfgId,
-    targetEmail: owner.email,
+    targetEmail: actor.email,
     targetName: "إعدادات المواقيت والتاريخ",
-    actorUid: owner.uid,
-    actorEmail: owner.email,
-    actorRole: "OWNER",
+    actorUid: actor.uid,
+    actorEmail: actor.email,
+    actorRole: actor.actorRole,
     details: auditSummary,
     createdAt: FieldValue.serverTimestamp(),
   });

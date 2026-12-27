@@ -26,12 +26,20 @@ import kotlinx.coroutines.tasks.await
 @Keep
 @IgnoreExtraProperties
 data class ServerConfigDoc(
+    // Legacy kill-switch field read by older pre-V1.0.0(Beta) builds as their maintenance gate.
     @get:PropertyName("isMaintenanceMode")
     val isMaintenanceMode: Boolean = false,
     val maintenanceMessage: String = "",
     val forumEnabled: Boolean = true,
     val supportEnabled: Boolean = true,
     val broadcastMessage: String = "",
+    // V1.0.0(Beta)+ maintenance mode so legacy builds can be stopped without blocking new releases.
+    val maintenanceV2Enabled: Boolean = false,
+    val maintenanceV2Message: String = "",
+    val minAppVersionCode: Int = 0,
+    val minManagementVersionCode: Int = 0,
+    val forceUpdateMessage: String = "",
+    val forceUpdateUrl: String = "",
     val updatedByUid: String = "",
     val updatedAt: Timestamp? = null
 )
@@ -46,6 +54,12 @@ private fun DocumentSnapshot.toServerConfigDoc(): ServerConfigDoc {
         forumEnabled = getBoolean("forumEnabled") ?: true,
         supportEnabled = getBoolean("supportEnabled") ?: true,
         broadcastMessage = getString("broadcastMessage").orEmpty(),
+        maintenanceV2Enabled = getBoolean("maintenanceV2Enabled") ?: false,
+        maintenanceV2Message = getString("maintenanceV2Message").orEmpty(),
+        minAppVersionCode = (getLong("minAppVersionCode") ?: 0L).toInt().coerceAtLeast(0),
+        minManagementVersionCode = (getLong("minManagementVersionCode") ?: 0L).toInt().coerceAtLeast(0),
+        forceUpdateMessage = getString("forceUpdateMessage").orEmpty(),
+        forceUpdateUrl = getString("forceUpdateUrl").orEmpty(),
         updatedByUid = getString("updatedByUid").orEmpty(),
         updatedAt = getTimestamp("updatedAt")
     )
@@ -54,7 +68,7 @@ private fun DocumentSnapshot.toServerConfigDoc(): ServerConfigDoc {
 /**
  * Live real-time cloud server configuration repository backed by Firestore
  * document /appConfig/serverStatus. Publicly readable by Salati; writable
- * strictly by verified admins from Salati Admin Inbox.
+ * strictly by verified admins from Salati Management.
  */
 class ServerConfigRepository(
     private val db: FirebaseFirestore,
@@ -104,12 +118,21 @@ class ServerConfigRepository(
         maintenanceMessage: String,
         forumEnabled: Boolean,
         supportEnabled: Boolean,
-        broadcastMessage: String
+        broadcastMessage: String,
+        maintenanceV2Enabled: Boolean = false,
+        maintenanceV2Message: String = "",
+        minAppVersionCode: Int = 0,
+        minManagementVersionCode: Int = 0,
+        forceUpdateMessage: String = "",
+        forceUpdateUrl: String = ""
     ): Result<Unit> {
         val path = "$COLLECTION_NAME/$DOC_ID"
         return try {
             val user = auth.currentUser
                 ?: throw IllegalStateException("تسجيل دخول المشرف مطلوب للتحكم في السيرفر")
+
+            val trimmedUrl = forceUpdateUrl.trim().take(500)
+            val safeUrl = if (trimmedUrl.startsWith("https://")) trimmedUrl else ""
 
             val payload = mapOf(
                 "isMaintenanceMode" to isMaintenanceMode,
@@ -117,6 +140,12 @@ class ServerConfigRepository(
                 "forumEnabled" to forumEnabled,
                 "supportEnabled" to supportEnabled,
                 "broadcastMessage" to broadcastMessage.trim().take(400),
+                "maintenanceV2Enabled" to maintenanceV2Enabled,
+                "maintenanceV2Message" to maintenanceV2Message.trim().take(400),
+                "minAppVersionCode" to minAppVersionCode.coerceIn(0, 1_000_000),
+                "minManagementVersionCode" to minManagementVersionCode.coerceIn(0, 1_000_000),
+                "forceUpdateMessage" to forceUpdateMessage.trim().take(400),
+                "forceUpdateUrl" to safeUrl,
                 "updatedByUid" to user.uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )

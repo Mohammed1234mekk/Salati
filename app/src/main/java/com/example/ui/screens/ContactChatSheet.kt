@@ -95,6 +95,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.credentials.CredentialManager
 import coil.compose.AsyncImage
+import com.example.auth.GitHubLogoVector
+import com.example.auth.onGitHubSignInClicked
 import com.example.auth.onGoogleSignInClicked
 import com.example.data.ServerConfigDoc
 import com.example.data.ServerConfigRepository
@@ -203,6 +205,7 @@ fun ContactChatSheet(
     var isCopyingMedia by remember { mutableStateOf(false) }
     var isSending by remember { mutableStateOf(false) }
     var isSigningIn by remember { mutableStateOf(false) }
+    var isGitHubSigningIn by remember { mutableStateOf(false) }
     var showAuthDialog by remember { mutableStateOf(false) }
     var statusError by remember { mutableStateOf<String?>(null) }
 
@@ -657,6 +660,51 @@ fun ContactChatSheet(
                                 } else {
                                     Text(
                                         text = tr("المتابعة بحساب Google", "Continue with Google"),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    if (!isSigningIn && !isGitHubSigningIn) {
+                                        isGitHubSigningIn = true
+                                        statusError = null
+                                        onGitHubSignInClicked(
+                                            context = context,
+                                            scope = scope,
+                                            isEnglish = lang == AppLanguage.ENGLISH,
+                                            onAuthSuccess = { isGitHubSigningIn = false },
+                                            onAuthError = { msg ->
+                                                isGitHubSigningIn = false
+                                                statusError = msg
+                                            },
+                                            onAuthCancelled = { isGitHubSigningIn = false }
+                                        )
+                                    }
+                                },
+                                enabled = !isSigningIn && !isGitHubSigningIn,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("contact_github_signin_button")
+                            ) {
+                                if (isGitHubSigningIn) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = GitHubLogoVector,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = tr("المتابعة بحساب GitHub", "Continue with GitHub"),
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.SemiBold
                                     )

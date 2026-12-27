@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,8 +56,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AdminMemberDoc
 import com.example.data.AdminRequestDoc
 import com.example.ui.theme.SuccessJade
+import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.WarmGoldGlow
 
 private val QUICK_REPLY_TEMPLATES = listOf(
@@ -99,12 +102,13 @@ fun AdminsManagerDialog(
     admins: List<AdminMemberEntry>,
     isCloudConnected: Boolean,
     isBusy: Boolean,
+    isPrimaryOwner: Boolean = false,
     feedbackError: String?,
     pendingRequests: List<AdminRequestDoc> = emptyList(),
     initialTab: Int = 0,
-    onApproveRequest: (AdminRequestDoc) -> Unit = {},
+    onApproveRequest: (AdminRequestDoc, String) -> Unit = { _, _ -> },
     onRejectRequest: (AdminRequestDoc) -> Unit = {},
-    onAddAdmin: (displayName: String, email: String, phone: String) -> Unit,
+    onAddAdmin: (displayName: String, email: String, phone: String, role: String) -> Unit,
     onRemoveAdmin: (email: String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -112,6 +116,7 @@ fun AdminsManagerDialog(
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    var selectedRole by remember { mutableStateOf(AdminMemberDoc.ROLE_ADMIN) }
     var localError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -223,29 +228,40 @@ fun AdminsManagerDialog(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Button(
-                                                onClick = { onApproveRequest(req) },
-                                                enabled = !isBusy,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(48.dp)
-                                                    .testTag("approve_waitlist_${req.userId}")
+                                        if (isPrimaryOwner) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("موافقة", fontWeight = FontWeight.Bold, maxLines = 1)
+                                                Button(
+                                                    onClick = { onApproveRequest(req, AdminMemberDoc.ROLE_ADMIN) },
+                                                    enabled = !isBusy,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("approve_waitlist_${req.userId}")
+                                                ) {
+                                                    Text("مشرف", fontWeight = FontWeight.Bold, maxLines = 1)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onApproveRequest(req, AdminMemberDoc.ROLE_MANAGER) },
+                                                    enabled = !isBusy,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("approve_waitlist_manager_${req.userId}")
+                                                ) {
+                                                    Text("مدير", fontWeight = FontWeight.Bold, color = WarmGoldGlow, maxLines = 1)
+                                                }
                                             }
                                             OutlinedButton(
                                                 onClick = { onRejectRequest(req) },
                                                 enabled = !isBusy,
                                                 shape = RoundedCornerShape(10.dp),
                                                 modifier = Modifier
-                                                    .weight(1f)
+                                                    .fillMaxWidth()
                                                     .height(48.dp)
                                                     .testTag("reject_waitlist_${req.userId}")
                                             ) {
@@ -257,6 +273,43 @@ fun AdminsManagerDialog(
                                                 )
                                                 Spacer(Modifier.width(4.dp))
                                                 Text("رفض", color = MaterialTheme.colorScheme.error)
+                                            }
+                                        } else {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Button(
+                                                    onClick = { onApproveRequest(req, AdminMemberDoc.ROLE_ADMIN) },
+                                                    enabled = !isBusy,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("approve_waitlist_${req.userId}")
+                                                ) {
+                                                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("موافقة (مشرف)", fontWeight = FontWeight.Bold, maxLines = 1)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onRejectRequest(req) },
+                                                    enabled = !isBusy,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("reject_waitlist_${req.userId}")
+                                                ) {
+                                                    Icon(
+                                                        Icons.Filled.Close,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("رفض", color = MaterialTheme.colorScheme.error)
+                                                }
                                             }
                                         }
                                     }
@@ -327,13 +380,32 @@ fun AdminsManagerDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = admin.displayName,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = admin.displayName,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                val rColor = if (admin.isManager) WarmGoldGlow else VerifiedBlue
+                                                Surface(
+                                                    color = rColor.copy(alpha = 0.16f),
+                                                    shape = RoundedCornerShape(50.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (admin.isManager) "مدير" else "مشرف",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = rColor,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
                                             Text(
                                                 text = admin.email,
                                                 style = MaterialTheme.typography.labelSmall,
@@ -347,17 +419,19 @@ fun AdminsManagerDialog(
                                                 color = WarmGoldGlow
                                             )
                                         }
-                                        IconButton(
-                                            onClick = { onRemoveAdmin(admin.email) },
-                                            enabled = !isBusy,
-                                            modifier = Modifier.testTag("remove_admin_${admin.email}")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Delete,
-                                                contentDescription = "حذف المشرف",
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(20.dp)
-                                            )
+                                        if (isPrimaryOwner) {
+                                            IconButton(
+                                                onClick = { onRemoveAdmin(admin.email) },
+                                                enabled = !isBusy,
+                                                modifier = Modifier.testTag("remove_admin_${admin.email}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Delete,
+                                                    contentDescription = "حذف المشرف",
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -414,6 +488,30 @@ fun AdminsManagerDialog(
                             .testTag("admin_add_phone_input")
                     )
 
+                    if (isPrimaryOwner) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = selectedRole == AdminMemberDoc.ROLE_ADMIN,
+                                onClick = { selectedRole = AdminMemberDoc.ROLE_ADMIN },
+                                label = { Text("مشرف (عادي)") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_add_role_admin")
+                            )
+                            FilterChip(
+                                selected = selectedRole == AdminMemberDoc.ROLE_MANAGER,
+                                onClick = { selectedRole = AdminMemberDoc.ROLE_MANAGER },
+                                label = { Text("مدير") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_add_role_manager")
+                            )
+                        }
+                    }
+
                     val displayError = localError ?: feedbackError
                     if (displayError != null) {
                         Text(
@@ -424,10 +522,13 @@ fun AdminsManagerDialog(
                     }
 
                     Text(
-                        text = if (isCloudConnected) {
-                            "سيُفعّل دخول المشرف تلقائياً بحساب جوجل الموثّق، ويُحفظ رقم الهاتف لبيانات التواصل."
-                        } else {
-                            "سيُحفظ المشرف محلياً الآن، ويُفعّل على السحابة عند تسجيل الدخول."
+                        text = when {
+                            isCloudConnected && isPrimaryOwner ->
+                                "المالك فقط يختار بين (مشرف) و(مدير) أو يحذف أي مشرف أو مدير."
+                            isCloudConnected ->
+                                "بصفتك مديراً يمكنك إضافة مشرف عادي فقط."
+                            else ->
+                                "سيُحفظ المشرف محلياً الآن، ويُفعّل على السحابة عند تسجيل الدخول."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -447,10 +548,16 @@ fun AdminsManagerDialog(
                                 !AdminDirectoryManager.isValidPhone(cleanPhone) -> localError = "أدخل رقم هاتف صحيح"
                                 else -> {
                                     localError = null
-                                    onAddAdmin(cleanName, cleanEmail, cleanPhone)
+                                    onAddAdmin(
+                                        cleanName,
+                                        cleanEmail,
+                                        cleanPhone,
+                                        if (isPrimaryOwner) selectedRole else AdminMemberDoc.ROLE_ADMIN
+                                    )
                                     name = ""
                                     email = ""
                                     phone = ""
+                                    selectedRole = AdminMemberDoc.ROLE_ADMIN
                                 }
                             }
                         },

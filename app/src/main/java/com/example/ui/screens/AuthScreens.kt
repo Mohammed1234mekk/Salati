@@ -68,6 +68,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.credentials.CredentialManager
+import com.example.auth.GitHubLogoVector
+import com.example.auth.checkPendingGitHubAuthResult
+import com.example.auth.onGitHubSignInClicked
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.reloadCurrentUser
 import com.example.auth.resendEmailVerification
@@ -92,9 +95,10 @@ enum class AuthMode {
 }
 
 /**
- * Shared Firebase Authentication UI supporting strictly the two permitted methods:
+ * Shared Firebase Authentication UI supporting:
  * 1) Email & Password (Sign In, Create Account, Forgot Password)
  * 2) Google Sign-In (via Jetpack Credential Manager)
+ * 3) GitHub Sign-In (via Firebase OAuthProvider)
  *
  * Uses the active MaterialTheme color scheme so it matches both Salati and Salati Admin identically.
  */
@@ -122,6 +126,7 @@ fun SalatiAuthCard(
     var showPassword by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var isGoogleLoading by remember { mutableStateOf(false) }
+    var isGitHubLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var infoMsg by remember { mutableStateOf<String?>(null) }
     // Admin App: tracks email check state (pre-approved for instant password setup vs. waitlist request)
@@ -176,8 +181,17 @@ fun SalatiAuthCard(
             }
     }
 
+    LaunchedEffect(Unit) {
+        checkPendingGitHubAuthResult(
+            scope = scope,
+            isEnglish = isEnglish,
+            onAuthSuccess = { onAuthSuccess(AuthMode.SIGN_IN) },
+            onAuthError = { msg -> errorMsg = msg }
+        )
+    }
+
     fun t(ar: String, en: String): String = if (isEnglish) en else ar
-    val busy = isLoading || isGoogleLoading || isSendingApprovedLink
+    val busy = isLoading || isGoogleLoading || isGitHubLoading || isSendingApprovedLink
 
     Card(
         shape = RoundedCornerShape(26.dp),
@@ -249,8 +263,8 @@ fun SalatiAuthCard(
                 text = when (mode) {
                     AuthMode.SIGN_IN -> if (isAdminApp) {
                         t(
-                            "سجّل الدخول بالبريد الإلكتروني وكلمة المرور أو بحساب Google. الصلاحيات تُفحص على الخادم.",
-                            "Sign in with Email & Password or Google. Admin permissions are verified server-side."
+                            "سجّل الدخول بالبريد وكلمة المرور أو Google أو GitHub. الصلاحيات تُفحص على الخادم.",
+                            "Sign in with Email, Google, or GitHub. Admin permissions are verified server-side."
                         )
                     } else {
                         t(
@@ -692,6 +706,52 @@ fun SalatiAuthCard(
                     } else {
                         Text(
                             text = t("المتابعة بحساب Google", "Continue with Google"),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        errorMsg = null
+                        infoMsg = null
+                        isGitHubLoading = true
+                        onGitHubSignInClicked(
+                            context = context,
+                            scope = scope,
+                            isEnglish = isEnglish,
+                            onAuthSuccess = {
+                                isGitHubLoading = false
+                                onAuthSuccess(AuthMode.SIGN_IN)
+                            },
+                            onAuthError = { msg ->
+                                isGitHubLoading = false
+                                errorMsg = msg
+                            },
+                            onAuthCancelled = { isGitHubLoading = false }
+                        )
+                    },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("auth_github_sign_in_button")
+                ) {
+                    if (isGitHubLoading) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = GitHubLogoVector,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = t("المتابعة بحساب GitHub", "Continue with GitHub"),
                             fontWeight = FontWeight.SemiBold
                         )
                     }
