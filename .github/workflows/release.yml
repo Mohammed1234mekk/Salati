@@ -1,0 +1,131 @@
+name: Publish Signed Release (Salati & Salati Management)
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "V*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "اسم الإصدار (مثال: v1.0.0-beta)"
+        required: true
+        default: "v1.0.0-beta"
+        type: string
+      prerelease:
+        description: "تعيين كنسخة تجريبية (Pre-release / Beta)"
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build Signed APKs & AABs and Create GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Accept Android SDK licenses and install platform
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$SDKMANAGER" ]; then
+            echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+            echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+            set +o pipefail
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            set -o pipefail
+            "$SDKMANAGER" --install "platform-tools" "platforms;android-37" || \
+              "$SDKMANAGER" --install "platform-tools" "platforms;android-37.0" || true
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare wrapper and .env
+        run: |
+          chmod +x ./gradlew
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+      - name: Prepare release keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing required GitHub Secrets: RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD."
+            exit 1
+          fi
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
+          echo "Release keystore decoded."
+
+      - name: Build signed Release APKs and AABs
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          ./gradlew :app:assembleRelease :app:bundleRelease :management:assembleRelease :management:bundleRelease --stacktrace --no-daemon
+
+      - name: Collect signed release files
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          SAFE_TAG="$(echo "$TAG" | tr -cd 'A-Za-z0-9._-')"
+          mkdir -p release-assets
+          cp "$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)" "release-assets/Salati-${SAFE_TAG}.apk"
+          cp "$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)" "release-assets/Salati-${SAFE_TAG}.aab"
+          cp "$(find management/build/outputs/apk/release -name '*.apk' | head -n 1)" "release-assets/Salati-Management-${SAFE_TAG}.apk"
+          cp "$(find management/build/outputs/bundle/release -name '*.aab' | head -n 1)" "release-assets/Salati-Management-${SAFE_TAG}.aab"
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          INPUT_PRE: ${{ github.event.inputs.prerelease }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          FLAGS=""
+          if [ "$INPUT_PRE" = "true" ] || echo "$TAG" | grep -qiE 'beta|alpha|rc'; then
+            FLAGS="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Salati & Salati Management — $TAG" \
+              --notes "إصدار موقّع من تطبيقي **صلاتي (Salati)** و**إدارة صلاتي (Salati Management)** — يتضمن ملفات APK وAAB وملف التحقق SHA256SUMS.txt." \
+              $FLAGS
+          fi
+
+      - name: Clean up release keystore
+        if: always()
+        run: rm -f my-upload-key.jks
