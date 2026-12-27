@@ -6,7 +6,7 @@
 
 *تطبيق أندرويد لمواقيت الصلاة والأذان والأذكار والقبلة والمجتمع، مع تطبيق إدارة مستقل للمالك والمشرفين.*
 
-![Version](https://img.shields.io/badge/version-V1.0.0(Beta)-0F766E?style=flat-square)
+![Version](https://img.shields.io/badge/version-V1.0.0-0F766E?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Android%20(API%2024--37)-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.4.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)
@@ -165,12 +165,12 @@ Configure these under **Settings → Secrets and variables → Actions**:
 ### Create a Release
 
 - Go to **Actions → Salati Release → Run workflow**
-- Enter your release tag (e.g., `v1.0.0-beta`) and click **Run workflow**
+- Enter your release tag (e.g., `v1.0.0`) and click **Run workflow**
 - Tags containing `beta`, `alpha`, or `rc` are automatically marked as **Pre-release**
 - You can also trigger a release by pushing a matching Git tag:
   ```bash
-  git tag v1.0.0-beta
-  git push origin v1.0.0-beta
+  git tag v1.0.0
+  git push origin v1.0.0
   ```
 
 ---

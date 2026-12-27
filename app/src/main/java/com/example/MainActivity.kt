@@ -836,7 +836,7 @@ private fun MainScaffoldContent(
             }
         )
     } else if (serverConfig.maintenanceV2Enabled && !(isVerifiedAdmin && adminBypassMaintenance)) {
-        // Full-screen live Maintenance Mode enforcement (V2 flag so legacy pre-V1.0.0(Beta) builds can be stopped separately)
+        // Full-screen live Maintenance Mode enforcement (V2 flag so legacy pre-V1.0.0 builds can be stopped separately)
         MaintenanceModeOverlay(
             message = serverConfig.maintenanceV2Message.ifBlank {
                 tr(

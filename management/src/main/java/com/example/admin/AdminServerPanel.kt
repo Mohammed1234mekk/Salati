@@ -393,7 +393,7 @@ fun AdminServerPanel(
                         )
                         HorizontalDivider()
                         ServerToggleRow(
-                            title = "وضع الصيانة (V1.0.0(Beta)+)",
+                            title = "وضع الصيانة (V1.0.0+)",
                             subtitle = "يُقفل التطبيق الحالي مؤقتاً برسالة صيانة تظهر لجميع المستخدمين فوراً",
                             checked = currentConfig.maintenanceV2Enabled,
                             enabled = !isSaving,
@@ -569,7 +569,7 @@ fun AdminServerPanel(
             }
         }
 
-        // Owner-only: Stop legacy pre-V1.0.0(Beta) builds and enforce minimum version codes
+        // Owner-only: Stop legacy pre-V1.0.0 builds and enforce minimum version codes
         if (isCloudConnected && isPrimaryOwner) {
             item {
                 Card(
@@ -597,8 +597,8 @@ fun AdminServerPanel(
                         }
 
                         ServerToggleRow(
-                            title = "إيقاف الإصدارات قبل V1.0.0(Beta)",
-                            subtitle = "يقفل فوراً كل النسخ القديمة المثبتة قبل هذا الإصدار دون التأثير على V1.0.0(Beta)",
+                            title = "إيقاف الإصدارات قبل V1.0.0",
+                            subtitle = "يقفل فوراً كل النسخ القديمة المثبتة قبل هذا الإصدار دون التأثير على V1.0.0",
                             checked = currentConfig.isMaintenanceMode,
                             enabled = !isSaving,
                             testTag = "server_toggle_block_legacy",
@@ -607,12 +607,12 @@ fun AdminServerPanel(
                                     currentConfig.copy(
                                         isMaintenanceMode = enabled,
                                         maintenanceMessage = if (enabled) {
-                                            "تم إيقاف هذا الإصدار القديم من صلاتي. يرجى التحديث إلى الإصدار V1.0.0(Beta) للمتابعة."
+                                            "تم إيقاف هذا الإصدار القديم من صلاتي. يرجى التحديث إلى الإصدار V1.0.0 للمتابعة."
                                         } else {
                                             currentConfig.maintenanceMessage
                                         }
                                     ),
-                                    if (enabled) "تم إيقاف جميع الإصدارات السابقة قبل V1.0.0(Beta)" else "تم إعادة فتح الإصدارات السابقة"
+                                    if (enabled) "تم إيقاف جميع الإصدارات السابقة قبل V1.0.0" else "تم إعادة فتح الإصدارات السابقة"
                                 )
                             }
                         )
@@ -864,7 +864,7 @@ fun AdminServerPanel(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "إدارة صلاتي · نسخة تجريبية",
+                            text = "إدارة صلاتي · الإصدار الرسمي",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

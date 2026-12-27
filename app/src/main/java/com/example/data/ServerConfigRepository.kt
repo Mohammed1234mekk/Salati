@@ -26,14 +26,14 @@ import kotlinx.coroutines.tasks.await
 @Keep
 @IgnoreExtraProperties
 data class ServerConfigDoc(
-    // Legacy kill-switch field read by older pre-V1.0.0(Beta) builds as their maintenance gate.
+    // Legacy kill-switch field read by older pre-V1.0.0 builds as their maintenance gate.
     @get:PropertyName("isMaintenanceMode")
     val isMaintenanceMode: Boolean = false,
     val maintenanceMessage: String = "",
     val forumEnabled: Boolean = true,
     val supportEnabled: Boolean = true,
     val broadcastMessage: String = "",
-    // V1.0.0(Beta)+ maintenance mode so legacy builds can be stopped without blocking new releases.
+    // V1.0.0+ maintenance mode so legacy builds can be stopped without blocking new releases.
     val maintenanceV2Enabled: Boolean = false,
     val maintenanceV2Message: String = "",
     val minAppVersionCode: Int = 0,

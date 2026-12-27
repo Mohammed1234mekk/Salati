@@ -403,7 +403,7 @@ test("Server config (appConfig/serverStatus) is publicly readable and strictly a
       maintenanceV2Message: "",
       minAppVersionCode: 2,
       minManagementVersionCode: 1,
-      forceUpdateMessage: "يرجى التحديث إلى V1.0.0(Beta)",
+      forceUpdateMessage: "يرجى التحديث إلى V1.0.0",
       forceUpdateUrl: "https://example.com/releases/latest",
     })
   );

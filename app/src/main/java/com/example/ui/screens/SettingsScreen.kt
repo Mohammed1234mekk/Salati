@@ -1262,7 +1262,7 @@ fun SettingsScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = tr("صلاتي · نسخة تجريبية", "Salati · Beta Release"),
+                                    text = tr("صلاتي · الإصدار الرسمي", "Salati · Official Release"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
