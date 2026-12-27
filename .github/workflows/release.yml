@@ -1,4 +1,4 @@
-name: Publish Signed Release (Salati & Salati Management)
+name: Salati Release
 
 on:
   push:
@@ -8,18 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "اسم الإصدار (مثال: v1.0.0-beta)"
+        description: "Release tag name (e.g. v1.0.0-beta)"
         required: true
         default: "v1.0.0-beta"
         type: string
-      prerelease:
-        description: "تعيين كنسخة تجريبية (Pre-release / Beta)"
-        required: true
-        default: true
-        type: boolean
 
 concurrency:
-  group: android-release-${{ github.ref }}
+  group: salati-release-${{ github.event.inputs.tag_name || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -27,11 +22,34 @@ permissions:
 
 jobs:
   release:
-    name: Build Signed APKs & AABs and Create GitHub Release
+    name: Build & Publish Salati Release
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
     steps:
+      - name: Resolve and validate release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          TAG="$(printf '%s' "$TAG" | xargs)"
+          if [ -z "$TAG" ]; then
+            echo "::error::Release tag name cannot be empty."
+            exit 1
+          fi
+          if ! printf '%s' "$TAG" | grep -qE '^[A-Za-z0-9._-]+$'; then
+            echo "::error::Invalid release tag '$TAG'. Use only letters, numbers, dots, underscores, or hyphens."
+            exit 1
+          fi
+          IS_PRE="false"
+          if printf '%s' "$TAG" | grep -qiE 'beta|alpha|rc'; then
+            IS_PRE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
+          echo "Prepared release tag: $TAG (prerelease=$IS_PRE)"
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -67,6 +85,82 @@ jobs:
             cp .env.example .env
           fi
 
+      - name: Prepare Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          SECRET_FILE="/tmp/secret-google-services.json"
+          rm -f "$SECRET_FILE"
+
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > "$SECRET_FILE"
+          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 --decode > "$SECRET_FILE"
+          fi
+
+          python3 - <<'PY'
+          import json, os, shutil, sys
+
+          secret_path = "/tmp/secret-google-services.json"
+
+          def load_info(path):
+              if not os.path.isfile(path):
+                  return set(), False
+              try:
+                  data = json.load(open(path))
+              except Exception as exc:
+                  print(f"::warning::Failed to parse {path}: {exc}")
+                  return set(), False
+              pkgs = {
+                  c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+                  for c in data.get("client", [])
+              }
+              has_web = any(
+                  oc.get("client_type") == 3
+                  for c in data.get("client", [])
+                  for oc in c.get("oauth_client", [])
+              )
+              return pkgs, has_web
+
+          secret_pkgs, secret_web = load_info(secret_path)
+          env_lines = []
+
+          def ensure_module(dest_path, required_pkg, env_flag):
+              repo_pkgs, repo_web = load_info(dest_path)
+              if required_pkg in repo_pkgs and repo_web:
+                  print(f"Using valid {dest_path} for {required_pkg}.")
+                  return
+
+              if required_pkg in secret_pkgs and secret_web:
+                  os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+                  shutil.copyfile(secret_path, dest_path)
+                  env_lines.append(f"{env_flag}=true")
+                  print(f"Wrote {dest_path} from GitHub Secret for {required_pkg}.")
+                  return
+
+              sibling = "management/google-services.json" if dest_path.startswith("app/") else "app/google-services.json"
+              sib_pkgs, sib_web = load_info(sibling)
+              if required_pkg in sib_pkgs and sib_web:
+                  os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+                  shutil.copyfile(sibling, dest_path)
+                  env_lines.append(f"{env_flag}=true")
+                  print(f"Synced {dest_path} from {sibling} for {required_pkg}.")
+                  return
+
+              print(f"::error::{dest_path} is missing Android package {required_pkg}.")
+              sys.exit(1)
+
+          ensure_module("app/google-services.json", "com.aistudio.salati.kpmzqv", "WROTE_APP_GS")
+          ensure_module("management/google-services.json", "com.salati.management", "WROTE_MGMT_GS")
+
+          github_env = os.environ.get("GITHUB_ENV")
+          if github_env and env_lines:
+              with open(github_env, "a") as fh:
+                  for line in env_lines:
+                      fh.write(line + "\n")
+          PY
+
       - name: Prepare release keystore
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -90,42 +184,60 @@ jobs:
 
       - name: Collect signed release files
         env:
-          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
-          SAFE_TAG="$(echo "$TAG" | tr -cd 'A-Za-z0-9._-')"
+          set -euo pipefail
           mkdir -p release-assets
-          cp "$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)" "release-assets/Salati-${SAFE_TAG}.apk"
-          cp "$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)" "release-assets/Salati-${SAFE_TAG}.aab"
-          cp "$(find management/build/outputs/apk/release -name '*.apk' | head -n 1)" "release-assets/Salati-Management-${SAFE_TAG}.apk"
-          cp "$(find management/build/outputs/bundle/release -name '*.aab' | head -n 1)" "release-assets/Salati-Management-${SAFE_TAG}.aab"
+
+          APP_APK="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1 || true)"
+          APP_AAB="$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1 || true)"
+          MGMT_APK="$(find management/build/outputs/apk/release -name '*.apk' | head -n 1 || true)"
+          MGMT_AAB="$(find management/build/outputs/bundle/release -name '*.aab' | head -n 1 || true)"
+
+          for f in "$APP_APK" "$APP_AAB" "$MGMT_APK" "$MGMT_AAB"; do
+            if [ -z "$f" ] || [ ! -f "$f" ]; then
+              echo "::error::Missing expected release artifact: '$f'"
+              exit 1
+            fi
+          done
+
+          cp "$APP_APK" "release-assets/Salati-${TAG}.apk"
+          cp "$APP_AAB" "release-assets/Salati-${TAG}.aab"
+          cp "$MGMT_APK" "release-assets/Salati-Management-${TAG}.apk"
+          cp "$MGMT_AAB" "release-assets/Salati-Management-${TAG}.aab"
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release-assets/
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ github.event.inputs.tag_name }}
-          INPUT_PRE: ${{ github.event.inputs.prerelease }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRE: ${{ steps.meta.outputs.is_prerelease }}
         run: |
-          if [ -n "$INPUT_TAG" ]; then
-            TAG="$INPUT_TAG"
-          else
-            TAG="${GITHUB_REF_NAME}"
-          fi
-          FLAGS=""
-          if [ "$INPUT_PRE" = "true" ] || echo "$TAG" | grep -qiE 'beta|alpha|rc'; then
-            FLAGS="--prerelease"
-          fi
+          set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
           else
-            gh release create "$TAG" release-assets/* \
-              --title "Salati & Salati Management — $TAG" \
-              --notes "إصدار موقّع من تطبيقي **صلاتي (Salati)** و**إدارة صلاتي (Salati Management)** — يتضمن ملفات APK وAAB وملف التحقق SHA256SUMS.txt." \
-              $FLAGS
+            ARGS=(
+              "$TAG"
+              release-assets/*
+              --target "$GITHUB_SHA"
+              --title "Salati & Salati Management — $TAG"
+              --notes "إصدار موقّع من تطبيقي **صلاتي (Salati)** و**إدارة صلاتي (Salati Management)** — يتضمن ملفات APK وAAB وملف التحقق SHA256SUMS.txt."
+            )
+            if [ "$IS_PRE" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            gh release create "${ARGS[@]}"
           fi
 
-      - name: Clean up release keystore
+      - name: Clean up sensitive files
         if: always()
-        run: rm -f my-upload-key.jks
+        run: |
+          rm -f my-upload-key.jks /tmp/secret-google-services.json
+          if [ "${WROTE_APP_GS:-false}" = "true" ]; then
+            rm -f app/google-services.json
+          fi
+          if [ "${WROTE_MGMT_GS:-false}" = "true" ]; then
+            rm -f management/google-services.json
+          fi
