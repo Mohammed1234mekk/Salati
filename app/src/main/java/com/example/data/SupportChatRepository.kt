@@ -1365,32 +1365,40 @@ class SupportChatRepository(
     }
 
     /**
-     * Streams the privacy-safe public verified-admin UID set in real time.
-     * Only the Primary Owner can create/update/delete documents in /verifiedAdmins.
+     * Streams the privacy-safe public verified-admin role map (`uid -> OWNER | MANAGER | ADMIN`)
+     * in real time. Only the Primary Owner (or Manager for ADMIN) can write `/verifiedAdmins`.
      */
-    fun observeVerifiedAdminUids(): Flow<Set<String>> = flow {
+    fun observeVerifiedAdminRoles(): Flow<Map<String, String>> = flow {
         val path = "verifiedAdmins"
         emitAll(
             db.collection(path)
                 .snapshots()
                 .map { snapshot ->
-                    snapshot.documents
-                        .filter { doc ->
-                            val role = doc.getString("role")
-                            role == "OWNER" || role == "MANAGER" || role == "ADMIN"
+                    buildMap {
+                        snapshot.documents.forEach { doc ->
+                            val role = doc.getString("role")?.trim()?.uppercase().orEmpty()
+                            if (role == "OWNER" || role == "MANAGER" || role == "ADMIN") {
+                                put(doc.id, role)
+                            }
                         }
-                        .map { it.id }
-                        .toSet()
+                    }
                 }
                 .catch { error ->
                     val fsError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (fsError == null && error is CancellationException) throw error
-                    emit(emptySet())
+                    emit(emptyMap())
                 }
         )
     }
+
+    /**
+     * Streams the privacy-safe public verified-admin UID set in real time.
+     * Only the Primary Owner can create/update/delete documents in /verifiedAdmins.
+     */
+    fun observeVerifiedAdminUids(): Flow<Set<String>> =
+        observeVerifiedAdminRoles().map { it.keys }
 
     suspend fun grantVerifiedBadge(userId: String, role: String = "ADMIN"): Result<Unit> {
         val cleanUid = userId.trim()

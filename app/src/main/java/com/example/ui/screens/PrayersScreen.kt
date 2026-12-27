@@ -108,7 +108,7 @@ import com.example.domain.model.PrayerType
 import com.example.domain.model.PresetCities
 import com.example.domain.model.UserPreferences
 import com.example.ui.PrayerScheduleUi
-import com.example.ui.components.VerifiedAdminBadge
+import com.example.ui.components.VerifiedAdminRoleTag
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.displayName
 import com.example.ui.i18n.tr
@@ -130,6 +130,7 @@ fun PrayersScreen(
     onTogglePrayerDone: (PrayerType) -> Unit,
     onPreviewAdhan: () -> Unit,
     isVerifiedAdmin: Boolean = false,
+    verifiedAdminRole: String? = null,
     onOpenForum: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -267,8 +268,9 @@ fun PrayersScreen(
                             )
                             if (isVerifiedAdmin) {
                                 Spacer(Modifier.width(6.dp))
-                                VerifiedAdminBadge(
-                                    size = 19.dp,
+                                VerifiedAdminRoleTag(
+                                    role = verifiedAdminRole ?: "ADMIN",
+                                    size = 18.dp,
                                     testTag = "prayers_admin_verified_badge"
                                 )
                             }
@@ -356,7 +358,7 @@ fun PrayersScreen(
             // Live Server Maintenance or Broadcast Announcement Banners
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AnimatedVisibility(visible = serverConfig.maintenanceV2Enabled) {
+                    AnimatedVisibility(visible = serverConfig.isGlobalMaintenanceActive()) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
                             shape = RoundedCornerShape(16.dp),
@@ -376,7 +378,7 @@ fun PrayersScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(
-                                    text = serverConfig.maintenanceV2Message.ifBlank {
+                                    text = serverConfig.effectiveMaintenanceMessage().ifBlank {
                                         tr("التطبيق قيد تحديث سريع الآن.", "The app is undergoing a quick update.")
                                     },
                                     style = MaterialTheme.typography.bodySmall,

@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.salati.kpmzqv"
     minSdk = 24
     targetSdk = 37
-    versionCode = 2
-    versionName = "V1.0.0"
+    versionCode = 3
+    versionName = "V1.0.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

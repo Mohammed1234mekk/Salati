@@ -314,7 +314,7 @@ private fun MainScaffoldContent(
                 maintenanceScope.launch {
                     serverRepo.fetchConfigFromServer().onSuccess { fresh ->
                         serverConfig = fresh
-                        if (!fresh.maintenanceV2Enabled) {
+                        if (!fresh.isGlobalMaintenanceActive()) {
                             adminBypassMaintenance = false
                         }
                     }
@@ -329,7 +329,7 @@ private fun MainScaffoldContent(
             ?.catch { }
             ?.collect { config ->
                 serverConfig = config
-                if (!config.maintenanceV2Enabled) {
+                if (!config.isGlobalMaintenanceActive()) {
                     adminBypassMaintenance = false
                 }
             }
@@ -378,21 +378,31 @@ private fun MainScaffoldContent(
 
     // Live server push listener: notify signed-in user immediately when Admin replies
     val supportRepo = remember(context) { runCatching { SupportChatRepository(context) }.getOrNull() }
-    var verifiedAdminUids by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var verifiedAdminRoles by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val verifiedAdminUids = remember(verifiedAdminRoles) { verifiedAdminRoles.keys }
     LaunchedEffect(supportRepo) {
-        supportRepo?.observeVerifiedAdminUids()
+        supportRepo?.observeVerifiedAdminRoles()
             ?.catch { }
-            ?.collect { verifiedAdminUids = it }
+            ?.collect { verifiedAdminRoles = it }
     }
-    var isServerVerifiedAdmin by remember { mutableStateOf(false) }
-    LaunchedEffect(currentUser?.uid, currentUser?.isEmailVerified, verifiedAdminUids, supportRepo) {
-        isServerVerifiedAdmin = if (currentUser != null && supportRepo != null) {
-            supportRepo.isCurrentUserAdmin()
+    var serverVerifiedAdminCheck by remember { mutableStateOf<com.example.data.AdminAccessCheck.VerifiedAdmin?>(null) }
+    LaunchedEffect(currentUser?.uid, currentUser?.isEmailVerified, verifiedAdminRoles, supportRepo) {
+        serverVerifiedAdminCheck = if (currentUser != null && supportRepo != null) {
+            supportRepo.verifyAdminAccessOnServer() as? com.example.data.AdminAccessCheck.VerifiedAdmin
         } else {
-            false
+            null
         }
     }
-    val isVerifiedAdmin = currentUser != null && isServerVerifiedAdmin
+    val isVerifiedAdmin = currentUser != null && serverVerifiedAdminCheck != null
+    val currentUserAdminRole: String? = remember(currentUser?.uid, serverVerifiedAdminCheck, verifiedAdminRoles) {
+        val check = serverVerifiedAdminCheck
+        when {
+            check == null -> null
+            check.isPrimaryOwner -> "OWNER"
+            check.isManager -> "MANAGER"
+            else -> currentUser?.uid?.let { verifiedAdminRoles[it] } ?: "ADMIN"
+        }
+    }
     var lastSeenAdminReplyMarker by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var supportInitialized by remember { mutableStateOf(false) }
     LaunchedEffect(currentUser?.uid, supportRepo) {
@@ -699,6 +709,7 @@ private fun MainScaffoldContent(
                                 onTogglePrayerDone = viewModel::togglePrayerCompleted,
                                 onPreviewAdhan = triggerAdhanPreview,
                                 isVerifiedAdmin = isVerifiedAdmin,
+                                verifiedAdminRole = currentUserAdminRole,
                                 onOpenForum = {
                                     navController.navigate("forum") {
                                         launchSingleTop = true
@@ -709,7 +720,8 @@ private fun MainScaffoldContent(
                         composable("forum") {
                             ForumScreen(
                                 onBack = { navController.popBackStack() },
-                                verifiedAdminUids = verifiedAdminUids
+                                verifiedAdminUids = verifiedAdminUids,
+                                verifiedAdminRoles = verifiedAdminRoles
                             )
                         }
                         composable(SalatiDestination.ADHKAR.route) {
@@ -743,6 +755,7 @@ private fun MainScaffoldContent(
                                 prefs = prefs,
                                 currentUser = currentUser,
                                 isVerifiedAdmin = isVerifiedAdmin,
+                                verifiedAdminRole = currentUserAdminRole,
                                 displayNameOverride = savedProfileName,
                                 onEditName = if (currentUser != null) { { showEditNameDialog = true } } else null,
                                 syncMessage = syncMessage,
@@ -806,17 +819,22 @@ private fun MainScaffoldContent(
         }
     }
 
-    // Full-screen live Force Update enforcement driven by /appConfig/serverStatus.minAppVersionCode
-    val requiresForceUpdate = serverConfig.minAppVersionCode > BuildConfig.VERSION_CODE
+    // Full-screen live Force Update enforcement driven by /appConfig/serverStatus (version name or legacy code)
+    val requiresForceUpdate = com.example.data.VersionComparator.isOutdated(
+        currentVersionName = BuildConfig.VERSION_NAME,
+        currentVersionCode = BuildConfig.VERSION_CODE,
+        minVersionName = serverConfig.minAppVersionName,
+        minVersionCode = serverConfig.minAppVersionCode
+    )
     if (requiresForceUpdate) {
         ForceUpdateOverlay(
             message = serverConfig.forceUpdateMessage.ifBlank {
                 tr(
-                    "تم إيقاف هذا الإصدار من صلاتي (${BuildConfig.VERSION_NAME}). يرجى التحديث إلى أحدث إصدار للمتابعة.",
-                    "This version of Salati (${BuildConfig.VERSION_NAME}) is no longer supported. Please update to the latest release to continue."
+                    "يتوفر تحديث جديد من صلاتي. إصدارك الحالي (${BuildConfig.VERSION_NAME}) قديم، يرجى التحديث إلى أحدث إصدار للمتابعة.",
+                    "A new update for Salati is available. Your current version (${BuildConfig.VERSION_NAME}) is outdated — please update to continue."
                 )
             },
-            updateUrl = serverConfig.forceUpdateUrl.takeIf { it.startsWith("https://") },
+            updateUrl = serverConfig.forceUpdateUrl.trim().takeIf { it.startsWith("https://") },
             isChecking = isRecheckingMaintenance,
             onUpdateClick = { url ->
                 runCatching {
@@ -835,10 +853,10 @@ private fun MainScaffoldContent(
                 }
             }
         )
-    } else if (serverConfig.maintenanceV2Enabled && !(isVerifiedAdmin && adminBypassMaintenance)) {
-        // Full-screen live Maintenance Mode enforcement (V2 flag so legacy pre-V1.0.0 builds can be stopped separately)
+    } else if (serverConfig.isGlobalMaintenanceActive() && !(isVerifiedAdmin && adminBypassMaintenance)) {
+        // Full-screen live Maintenance Mode enforcement applying to ALL versions
         MaintenanceModeOverlay(
-            message = serverConfig.maintenanceV2Message.ifBlank {
+            message = serverConfig.effectiveMaintenanceMessage().ifBlank {
                 tr(
                     "التطبيق قيد تحديث وصيانة سريعة الآن، سنعود خلال لحظات إن شاء الله.",
                     "The app is currently undergoing quick maintenance. Please check back shortly."
@@ -853,7 +871,7 @@ private fun MainScaffoldContent(
                         serverRepo.fetchConfigFromServer()
                             .onSuccess { fresh ->
                                 serverConfig = fresh
-                                if (!fresh.maintenanceV2Enabled) {
+                                if (!fresh.isGlobalMaintenanceActive()) {
                                     adminBypassMaintenance = false
                                 }
                             }
@@ -869,7 +887,9 @@ private fun MainScaffoldContent(
         ContactChatSheet(
             onDismiss = { showContactChat = false },
             verifiedAdminUids = verifiedAdminUids,
-            isCurrentUserVerifiedAdmin = isVerifiedAdmin
+            verifiedAdminRoles = verifiedAdminRoles,
+            isCurrentUserVerifiedAdmin = isVerifiedAdmin,
+            currentUserAdminRole = currentUserAdminRole
         )
     }
 
@@ -886,6 +906,10 @@ private fun MainScaffoldContent(
             }
         )
     }
+
+    com.example.auth.PendingAccountLinkDialogHost(
+        isEnglish = prefs.appLanguage == com.example.domain.model.AppLanguage.ENGLISH
+    )
 }
 
 @Composable
@@ -1062,7 +1086,7 @@ private fun ForceUpdateOverlay(
                     }
 
                     Text(
-                        text = tr("تم إيقاف هذا الإصدار", "Update Required"),
+                        text = tr("تحديث جديد", "New Update"),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1076,9 +1100,39 @@ private fun ForceUpdateOverlay(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(Modifier.height(4.dp))
-
                     if (!updateUrl.isNullOrBlank()) {
+                        Surface(
+                            onClick = { onUpdateClick(updateUrl) },
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    0.8.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .testTag("force_update_visible_link_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = tr("رابط التحديث:", "Update link:"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = updateUrl,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
+                                )
+                            }
+                        }
+
                         Button(
                             onClick = { onUpdateClick(updateUrl) },
                             shape = RoundedCornerShape(14.dp),

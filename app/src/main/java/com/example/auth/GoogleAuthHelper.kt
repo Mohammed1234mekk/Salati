@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import android.util.Patterns
@@ -33,7 +34,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 import com.google.firebase.Firebase
+import com.google.firebase.auth.AuthCredential
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.OAuthProvider
@@ -42,9 +46,33 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+
+/** Pending cross-provider credential captured when Firebase reports an existing account with the same email. */
+data class PendingAccountLink(
+    val credential: AuthCredential,
+    val email: String,
+    val incomingProviderId: String
+)
+
+/** In-memory coordinator for pending account-linking prompts across screens (never persisted to disk). */
+object AccountLinkCoordinator {
+    private val _pendingLink = MutableStateFlow<PendingAccountLink?>(null)
+    val pendingLink: StateFlow<PendingAccountLink?> = _pendingLink.asStateFlow()
+
+    fun setPending(link: PendingAccountLink) {
+        _pendingLink.value = link
+    }
+
+    fun clear() {
+        _pendingLink.value = null
+    }
+}
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -67,7 +95,8 @@ fun mapFirebaseAuthError(error: Throwable, isEnglish: Boolean): String {
         "ERROR_USER_NOT_FOUND" ->
             if (isEnglish) "No account found with this email." else "لا يوجد حساب مسجّل بهذا البريد الإلكتروني."
         "ERROR_EMAIL_ALREADY_IN_USE" ->
-            if (isEnglish) "This email is already registered." else "هذا البريد الإلكتروني مسجّل بالفعل."
+            if (isEnglish) "This email is already registered (possibly via Google or GitHub). Sign in with that method first, then add a password in Settings to keep the exact same name and data."
+            else "هذا البريد مسجّل بالفعل (غالباً عبر Google أو GitHub). سجّل الدخول به أولاً، ثم أضف كلمة مرور من الإعدادات لتكمل بنفس الاسم وكل بياناتك."
         "ERROR_WEAK_PASSWORD" ->
             if (isEnglish) "Password must be at least 6 characters." else "يجب أن تتكون كلمة المرور من 6 أحرف على الأقل."
         "ERROR_USER_DISABLED" ->
@@ -81,8 +110,17 @@ fun mapFirebaseAuthError(error: Throwable, isEnglish: Boolean): String {
             if (isEnglish) "Network error. Check your internet connection."
             else "خطأ في الاتصال بالإنترنت، تحقق من الشبكة وحاول مرة أخرى."
         "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
-            if (isEnglish) "This email is already registered with another sign-in method. Please sign in using that method."
-            else "هذا البريد الإلكتروني مسجّل بالفعل بطريقة دخول أخرى (مثل Google أو البريد وكلمة المرور). استخدم نفس الطريقة الأولى."
+            if (isEnglish) "This email is already registered with another sign-in method. Sign in with your existing method to link both and keep your name and data."
+            else "هذا البريد الإلكتروني مسجّل بالفعل بطريقة دخول أخرى. سجّل الدخول بطريقتك الأساسية لربط الطريقتين معاً والاستمرار بنفس الاسم وكل بياناتك."
+        "ERROR_PROVIDER_ALREADY_LINKED" ->
+            if (isEnglish) "This sign-in method is already linked to your account."
+            else "طريقة الدخول هذه مرتبطة بحسابك بالفعل."
+        "ERROR_CREDENTIAL_ALREADY_IN_USE" ->
+            if (isEnglish) "This sign-in method is already connected to another account."
+            else "طريقة الدخول هذه مرتبطة بحساب آخر بالفعل."
+        "ERROR_REQUIRES_RECENT_LOGIN" ->
+            if (isEnglish) "Please sign out and sign in again before linking this method."
+            else "لأمان حسابك، سجّل الخروج ثم ادخل مرة أخرى قبل ربط هذه الطريقة."
         "ERROR_WEB_CONTEXT_CANCELED" ->
             if (isEnglish) "Sign-in was cancelled."
             else "تم إلغاء تسجيل الدخول."
@@ -374,6 +412,22 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialException) {
             Log.e("Auth", "Google Sign-In credential error: type=${e.type} msg=${e.errorMessage}", e)
             onAuthError(mapCredentialError(activity, e))
+        } catch (e: FirebaseAuthUserCollisionException) {
+            val pendingCred = e.updatedCredential
+            val collisionEmail = e.email.orEmpty()
+            if (e.errorCode == "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" && pendingCred != null) {
+                AccountLinkCoordinator.setPending(
+                    PendingAccountLink(
+                        credential = pendingCred,
+                        email = collisionEmail,
+                        incomingProviderId = "google.com"
+                    )
+                )
+                onAuthCancelled()
+            } else {
+                Log.e("Auth", "Google Sign-In collision", e)
+                onAuthError(mapFirebaseAuthError(e, isEnglish = false))
+            }
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(mapFirebaseAuthError(e, isEnglish = false))
@@ -386,6 +440,7 @@ fun signOutGoogle(
     scope: CoroutineScope,
     onComplete: () -> Unit = {}
 ) {
+    AccountLinkCoordinator.clear()
     scope.launch {
         withContext(NonCancellable) {
             try {
@@ -469,6 +524,21 @@ fun checkPendingGitHubAuthResult(
             onAuthSuccess()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: FirebaseAuthUserCollisionException) {
+            val pendingCred = e.updatedCredential
+            val collisionEmail = e.email.orEmpty()
+            if (e.errorCode == "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" && pendingCred != null) {
+                AccountLinkCoordinator.setPending(
+                    PendingAccountLink(
+                        credential = pendingCred,
+                        email = collisionEmail,
+                        incomingProviderId = "github.com"
+                    )
+                )
+            } else {
+                Log.e("Auth", "Pending GitHub Sign-In collision", e)
+                onAuthError(mapFirebaseAuthError(e, isEnglish))
+            }
         } catch (e: Exception) {
             if (!isGitHubCancelError(e)) {
                 Log.e("Auth", "Pending GitHub Sign-In failed", e)
@@ -481,6 +551,9 @@ fun checkPendingGitHubAuthResult(
 /**
  * Launches Firebase GitHub OAuth sign-in with least-privilege `user:email` scope.
  * Never embeds any OAuth client secret in the app; Firebase handles token exchange server-side.
+ * If the GitHub email already belongs to a Google or Email/Password account, captures the pending
+ * credential in [AccountLinkCoordinator] so the user can link both accounts and keep their exact
+ * UID, display name, settings, and data.
  */
 fun onGitHubSignInClicked(
     context: Context,
@@ -509,6 +582,22 @@ fun onGitHubSignInClicked(
             onAuthSuccess()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: FirebaseAuthUserCollisionException) {
+            val pendingCred = e.updatedCredential
+            val collisionEmail = e.email.orEmpty()
+            if (e.errorCode == "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" && pendingCred != null) {
+                AccountLinkCoordinator.setPending(
+                    PendingAccountLink(
+                        credential = pendingCred,
+                        email = collisionEmail,
+                        incomingProviderId = "github.com"
+                    )
+                )
+                onAuthCancelled()
+            } else {
+                Log.e("Auth", "GitHub Sign-In collision", e)
+                onAuthError(mapFirebaseAuthError(e, isEnglish))
+            }
         } catch (e: Exception) {
             if (isGitHubCancelError(e)) {
                 Log.w("Auth", "GitHub Sign-In flow cancelled by user")
@@ -519,4 +608,288 @@ fun onGitHubSignInClicked(
             }
         }
     }
+}
+
+private suspend fun restoreProfileIfChanged(
+    context: Context,
+    user: FirebaseUser,
+    existingName: String?,
+    existingPhoto: Uri?
+) {
+    val needNameRestore = !existingName.isNullOrBlank() && user.displayName != existingName
+    val needPhotoRestore = existingPhoto != null && user.photoUrl == null
+    if (needNameRestore || needPhotoRestore) {
+        val builder = UserProfileChangeRequest.Builder()
+        if (needNameRestore) builder.setDisplayName(existingName)
+        if (needPhotoRestore) builder.setPhotoUri(existingPhoto)
+        runCatching { user.updateProfile(builder.build()).await() }
+    }
+    val keptName = existingName?.takeIf { it.isNotBlank() }
+        ?: user.displayName?.takeIf { it.isNotBlank() }
+    if (!keptName.isNullOrBlank()) {
+        ProfileNameStore.saveName(context, user.uid, keptName)
+    }
+    runCatching { user.reload().await() }
+}
+
+private suspend fun preserveProfileAndLink(
+    context: Context,
+    user: FirebaseUser,
+    credential: AuthCredential
+): FirebaseUser {
+    val existingName = user.displayName?.takeIf { it.isNotBlank() }
+        ?: ProfileNameStore.getSavedName(context, user.uid)
+    val existingPhoto = user.photoUrl
+    val linked = try {
+        user.linkWithCredential(credential).await().user ?: user
+    } catch (e: FirebaseAuthException) {
+        if (e.errorCode == "ERROR_PROVIDER_ALREADY_LINKED") {
+            user
+        } else {
+            throw e
+        }
+    }
+    restoreProfileIfChanged(context, linked, existingName, existingPhoto)
+    return Firebase.auth.currentUser ?: linked
+}
+
+suspend fun linkEmailPasswordToCurrentUser(
+    context: Context,
+    password: String,
+    isEnglish: Boolean
+): Result<FirebaseUser> = try {
+    val user = Firebase.auth.currentUser
+        ?: throw IllegalStateException(
+            if (isEnglish) "Please sign in first." else "يرجى تسجيل الدخول أولاً."
+        )
+    val email = user.email?.trim().orEmpty()
+    require(isValidEmailFormat(email)) {
+        if (isEnglish) "No valid email is attached to this account."
+        else "لا يوجد بريد إلكتروني صالح مرتبط بهذا الحساب."
+    }
+    require(password.length >= 6) {
+        if (isEnglish) "Password must be at least 6 characters."
+        else "كلمة المرور يجب أن تكون 6 أحرف على الأقل."
+    }
+    val credential = EmailAuthProvider.getCredential(email, password)
+    Result.success(preserveProfileAndLink(context, user, credential))
+} catch (e: CancellationException) {
+    throw e
+} catch (e: IllegalArgumentException) {
+    Result.failure(e)
+} catch (e: Exception) {
+    Log.e("Auth", "Link Email/Password failed", e)
+    Result.failure(IllegalStateException(mapFirebaseAuthError(e, isEnglish), e))
+}
+
+fun linkGoogleToCurrentUser(
+    context: Context,
+    credentialManager: CredentialManager,
+    scope: CoroutineScope,
+    isEnglish: Boolean = false,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit,
+    onCancelled: () -> Unit = {}
+) {
+    val user = Firebase.auth.currentUser ?: run {
+        onError(if (isEnglish) "Please sign in first." else "يرجى تسجيل الدخول أولاً.")
+        return
+    }
+    val activity = context.findActivity() ?: run {
+        onError(if (isEnglish) "Unable to open Google sign-in." else "تعذر فتح نافذة Google.")
+        return
+    }
+    val clientId = try {
+        activity.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        onError(if (isEnglish) "Google sign-in is not configured." else "إعدادات Google غير متوفرة حالياً.")
+        return
+    }
+    val activeCredManager = CredentialManager.create(activity)
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(GetSignInWithGoogleOption.Builder(serverClientId = clientId).build())
+        .build()
+    scope.launch {
+        try {
+            val cred = activeCredManager.getCredential(activity, request).credential
+            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                preserveProfileAndLink(activity, user, GoogleAuthProvider.getCredential(token, null))
+                onSuccess()
+            } else {
+                onError(if (isEnglish) "Unsupported credential type." else "نوع بيانات الاعتماد غير مدعوم.")
+            }
+        } catch (e: GetCredentialCancellationException) {
+            if (isConfigFailureDisguisedAsCancel(e)) {
+                onError(mapCredentialError(activity, e))
+            } else {
+                onCancelled()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GetCredentialException) {
+            onError(mapCredentialError(activity, e))
+        } catch (e: Exception) {
+            Log.e("Auth", "Link Google failed", e)
+            onError(mapFirebaseAuthError(e, isEnglish))
+        }
+    }
+}
+
+fun linkGitHubToCurrentUser(
+    context: Context,
+    scope: CoroutineScope,
+    isEnglish: Boolean = false,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit,
+    onCancelled: () -> Unit = {}
+) {
+    val user = Firebase.auth.currentUser ?: run {
+        onError(if (isEnglish) "Please sign in first." else "يرجى تسجيل الدخول أولاً.")
+        return
+    }
+    val activity = context.findActivity() ?: run {
+        onError(if (isEnglish) "Unable to open GitHub sign-in." else "تعذر فتح نافذة GitHub.")
+        return
+    }
+    val existingName = user.displayName?.takeIf { it.isNotBlank() }
+        ?: ProfileNameStore.getSavedName(activity, user.uid)
+    val existingPhoto = user.photoUrl
+    val provider = OAuthProvider.newBuilder("github.com")
+        .setScopes(listOf("user:email"))
+        .build()
+    scope.launch {
+        try {
+            val result = user.startActivityForLinkWithProvider(activity, provider).await()
+            restoreProfileIfChanged(activity, result.user ?: user, existingName, existingPhoto)
+            onSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isGitHubCancelError(e)) {
+                onCancelled()
+            } else {
+                Log.e("Auth", "Link GitHub failed", e)
+                onError(mapFirebaseAuthError(e, isEnglish))
+            }
+        }
+    }
+}
+
+fun linkPendingWithGoogle(
+    context: Context,
+    credentialManager: CredentialManager,
+    scope: CoroutineScope,
+    pending: PendingAccountLink,
+    isEnglish: Boolean = false,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit,
+    onCancelled: () -> Unit = {}
+) {
+    val activity = context.findActivity() ?: run {
+        onError(if (isEnglish) "Unable to open Google sign-in." else "تعذر فتح نافذة Google.")
+        return
+    }
+    val clientId = try {
+        activity.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        onError(if (isEnglish) "Google sign-in is not configured." else "إعدادات Google غير متوفرة حالياً.")
+        return
+    }
+    val activeCredManager = CredentialManager.create(activity)
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(GetSignInWithGoogleOption.Builder(serverClientId = clientId).build())
+        .build()
+    scope.launch {
+        try {
+            val cred = activeCredManager.getCredential(activity, request).credential
+            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                val authRes = Firebase.auth.signInWithCredential(
+                    GoogleAuthProvider.getCredential(token, null)
+                ).await()
+                val baseUser = authRes.user
+                    ?: throw IllegalStateException(if (isEnglish) "Sign-in failed." else "تعذّر تسجيل الدخول.")
+                preserveProfileAndLink(activity, baseUser, pending.credential)
+                onSuccess()
+            } else {
+                onError(if (isEnglish) "Unsupported credential type." else "نوع بيانات الاعتماد غير مدعوم.")
+            }
+        } catch (e: GetCredentialCancellationException) {
+            if (isConfigFailureDisguisedAsCancel(e)) {
+                onError(mapCredentialError(activity, e))
+            } else {
+                onCancelled()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GetCredentialException) {
+            onError(mapCredentialError(activity, e))
+        } catch (e: Exception) {
+            Log.e("Auth", "Link pending credential via Google failed", e)
+            onError(mapFirebaseAuthError(e, isEnglish))
+        }
+    }
+}
+
+fun linkPendingWithGitHub(
+    context: Context,
+    scope: CoroutineScope,
+    pending: PendingAccountLink,
+    isEnglish: Boolean = false,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit,
+    onCancelled: () -> Unit = {}
+) {
+    val activity = context.findActivity() ?: run {
+        onError(if (isEnglish) "Unable to open GitHub sign-in." else "تعذر فتح نافذة GitHub.")
+        return
+    }
+    val provider = OAuthProvider.newBuilder("github.com")
+        .setScopes(listOf("user:email"))
+        .build()
+    scope.launch {
+        try {
+            val authRes = Firebase.auth.startActivityForSignInWithProvider(activity, provider).await()
+            val baseUser = authRes.user
+                ?: throw IllegalStateException(if (isEnglish) "Sign-in failed." else "تعذّر تسجيل الدخول.")
+            preserveProfileAndLink(activity, baseUser, pending.credential)
+            onSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isGitHubCancelError(e)) {
+                onCancelled()
+            } else {
+                Log.e("Auth", "Link pending credential via GitHub failed", e)
+                onError(mapFirebaseAuthError(e, isEnglish))
+            }
+        }
+    }
+}
+
+suspend fun linkPendingWithEmailPassword(
+    context: Context,
+    pending: PendingAccountLink,
+    password: String,
+    isEnglish: Boolean = false
+): Result<FirebaseUser> = try {
+    val cleanEmail = pending.email.trim()
+    require(isValidEmailFormat(cleanEmail)) {
+        if (isEnglish) "Invalid account email." else "البريد الإلكتروني غير صالح."
+    }
+    require(password.length >= 6) {
+        if (isEnglish) "Password must be at least 6 characters." else "كلمة المرور يجب أن تكون 6 أحرف على الأقل."
+    }
+    val authRes = Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+    val baseUser = authRes.user
+        ?: throw IllegalStateException(if (isEnglish) "Sign-in failed." else "تعذّر تسجيل الدخول.")
+    Result.success(preserveProfileAndLink(context, baseUser, pending.credential))
+} catch (e: CancellationException) {
+    throw e
+} catch (e: IllegalArgumentException) {
+    Result.failure(e)
+} catch (e: Exception) {
+    Log.e("Auth", "Link pending credential via Email/Password failed", e)
+    Result.failure(IllegalStateException(mapFirebaseAuthError(e, isEnglish), e))
 }

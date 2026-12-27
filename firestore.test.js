@@ -399,10 +399,12 @@ test("Server config (appConfig/serverStatus) is publicly readable and strictly a
     ownerDb.collection("appConfig").doc("serverStatus").set({
       ...validConfig(ADMIN_UID),
       isMaintenanceMode: true,
-      maintenanceV2Enabled: false,
-      maintenanceV2Message: "",
-      minAppVersionCode: 2,
-      minManagementVersionCode: 1,
+      maintenanceV2Enabled: true,
+      maintenanceV2Message: "صيانة لجميع الإصدارات",
+      minAppVersionCode: 0,
+      minManagementVersionCode: 0,
+      minAppVersionName: "1.0.0",
+      minManagementVersionName: "1.0.0",
       forceUpdateMessage: "يرجى التحديث إلى V1.0.0",
       forceUpdateUrl: "https://example.com/releases/latest",
     })
@@ -413,6 +415,18 @@ test("Server config (appConfig/serverStatus) is publicly readable and strictly a
     ownerDb.collection("appConfig").doc("serverStatus").set({
       ...validConfig(ADMIN_UID),
       minAppVersionCode: -1,
+    })
+  );
+  await assertFails(
+    ownerDb.collection("appConfig").doc("serverStatus").set({
+      ...validConfig(ADMIN_UID),
+      minAppVersionName: "1".repeat(41),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("appConfig").doc("serverStatus").set({
+      ...validConfig(ADMIN_UID),
+      minManagementVersionName: 100,
     })
   );
   await assertFails(

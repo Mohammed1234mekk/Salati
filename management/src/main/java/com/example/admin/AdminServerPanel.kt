@@ -61,8 +61,10 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.ServerConfigDoc
 import com.example.data.ServerConfigRepository
+import com.example.data.VersionComparator
 import com.example.ui.theme.SuccessJade
 import com.example.ui.theme.WarmGoldGlow
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
@@ -89,8 +91,8 @@ fun AdminServerPanel(
     var currentConfig by remember { mutableStateOf(ServerConfigDoc()) }
     var broadcastInput by remember { mutableStateOf("") }
     var maintenanceMsgInput by remember { mutableStateOf("") }
-    var minAppVersionInput by remember { mutableStateOf("0") }
-    var minMgmtVersionInput by remember { mutableStateOf("0") }
+    var minAppVersionInput by remember { mutableStateOf("") }
+    var minMgmtVersionInput by remember { mutableStateOf("") }
     var forceUpdateMsgInput by remember { mutableStateOf("") }
     var forceUpdateUrlInput by remember { mutableStateOf("") }
     var versionFieldsInitialized by remember { mutableStateOf(false) }
@@ -109,12 +111,13 @@ fun AdminServerPanel(
                 if (broadcastInput.isBlank() && cfg.broadcastMessage.isNotBlank()) {
                     broadcastInput = cfg.broadcastMessage
                 }
-                if (maintenanceMsgInput.isBlank() && cfg.maintenanceV2Message.isNotBlank()) {
-                    maintenanceMsgInput = cfg.maintenanceV2Message
+                val effMaintMsg = cfg.effectiveMaintenanceMessage()
+                if (maintenanceMsgInput.isBlank() && effMaintMsg.isNotBlank()) {
+                    maintenanceMsgInput = effMaintMsg
                 }
                 if (!versionFieldsInitialized) {
-                    minAppVersionInput = cfg.minAppVersionCode.toString()
-                    minMgmtVersionInput = cfg.minManagementVersionCode.toString()
+                    minAppVersionInput = cfg.minAppVersionName
+                    minMgmtVersionInput = cfg.minManagementVersionName
                     forceUpdateMsgInput = cfg.forceUpdateMessage
                     forceUpdateUrlInput = cfg.forceUpdateUrl
                     versionFieldsInitialized = true
@@ -122,10 +125,12 @@ fun AdminServerPanel(
             }
     }
 
+    val isMaintenanceOn = currentConfig.isGlobalMaintenanceActive()
+
     val statusColor by animateColorAsState(
         targetValue = when {
             !isCloudConnected -> WarmGoldGlow
-            currentConfig.maintenanceV2Enabled -> MaterialTheme.colorScheme.error
+            isMaintenanceOn -> MaterialTheme.colorScheme.error
             else -> SuccessJade
         },
         label = "serverStatusColor"
@@ -147,6 +152,8 @@ fun AdminServerPanel(
                     maintenanceV2Message = nextCfg.maintenanceV2Message,
                     minAppVersionCode = nextCfg.minAppVersionCode,
                     minManagementVersionCode = nextCfg.minManagementVersionCode,
+                    minAppVersionName = nextCfg.minAppVersionName,
+                    minManagementVersionName = nextCfg.minManagementVersionName,
                     forceUpdateMessage = nextCfg.forceUpdateMessage,
                     forceUpdateUrl = nextCfg.forceUpdateUrl
                 ).onSuccess {
@@ -192,7 +199,7 @@ fun AdminServerPanel(
                                 Icon(
                                     imageVector = when {
                                         !isCloudConnected -> Icons.Filled.CloudOff
-                                        currentConfig.maintenanceV2Enabled -> Icons.Filled.Warning
+                                        isMaintenanceOn -> Icons.Filled.Warning
                                         else -> Icons.Filled.CloudDone
                                     },
                                     contentDescription = null,
@@ -215,7 +222,7 @@ fun AdminServerPanel(
                                 Text(
                                     text = when {
                                         !isCloudConnected -> "وضع محلي (السيرفر غير مربوط)"
-                                        currentConfig.maintenanceV2Enabled -> "وضع الصيانة مُفعّل"
+                                        isMaintenanceOn -> "وضع الصيانة مُفعّل (جميع الإصدارات)"
                                         else -> "السيرفر السحابي يعمل مباشرة"
                                     },
                                     style = MaterialTheme.typography.titleSmall,
@@ -248,12 +255,15 @@ fun AdminServerPanel(
                             Text("تفعيل السيرفر السحابي (Google)")
                         }
                     } else {
-                        if (currentConfig.maintenanceV2Enabled) {
+                        if (isMaintenanceOn) {
                             Button(
                                 onClick = {
                                     saveConfig(
-                                        currentConfig.copy(maintenanceV2Enabled = false),
-                                        "تم إيقاف وضع الصيانة وفتح التطبيق للجميع"
+                                        currentConfig.copy(
+                                            isMaintenanceMode = false,
+                                            maintenanceV2Enabled = false
+                                        ),
+                                        "تم إيقاف وضع الصيانة وفتح التطبيق لجميع الإصدارات"
                                     )
                                 },
                                 enabled = !isSaving,
@@ -393,25 +403,28 @@ fun AdminServerPanel(
                         )
                         HorizontalDivider()
                         ServerToggleRow(
-                            title = "وضع الصيانة (V1.0.0+)",
-                            subtitle = "يُقفل التطبيق الحالي مؤقتاً برسالة صيانة تظهر لجميع المستخدمين فوراً",
-                            checked = currentConfig.maintenanceV2Enabled,
+                            title = "وضع الصيانة (جميع الإصدارات)",
+                            subtitle = "يُفعّل وضع الصيانة لجميع إصدارات التطبيق القديمة والجديدة فوراً",
+                            checked = isMaintenanceOn,
                             enabled = !isSaving,
                             testTag = "server_toggle_maintenance",
                             onCheckedChange = { enabled ->
+                                val msg = maintenanceMsgInput.trim().ifBlank {
+                                    "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
+                                }
                                 saveConfig(
                                     currentConfig.copy(
+                                        isMaintenanceMode = enabled,
+                                        maintenanceMessage = msg,
                                         maintenanceV2Enabled = enabled,
-                                        maintenanceV2Message = maintenanceMsgInput.trim().ifBlank {
-                                            "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
-                                        }
+                                        maintenanceV2Message = msg
                                     ),
-                                    if (enabled) "تم تفعيل وضع الصيانة وإظهار شاشة الصيانة للمستخدمين" else "تم إيقاف وضع الصيانة وعاد التطبيق للعمل"
+                                    if (enabled) "تم تفعيل وضع الصيانة لجميع الإصدارات" else "تم إيقاف وضع الصيانة وعاد التطبيق للعمل"
                                 )
                             }
                         )
 
-                        if (currentConfig.maintenanceV2Enabled) {
+                        if (isMaintenanceOn) {
                             OutlinedTextField(
                                 value = maintenanceMsgInput,
                                 onValueChange = { if (it.length <= 400) maintenanceMsgInput = it },
@@ -424,14 +437,17 @@ fun AdminServerPanel(
                             )
                             Button(
                                 onClick = {
+                                    val msg = maintenanceMsgInput.trim().ifBlank {
+                                        "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
+                                    }
                                     saveConfig(
                                         currentConfig.copy(
+                                            isMaintenanceMode = true,
+                                            maintenanceMessage = msg,
                                             maintenanceV2Enabled = true,
-                                            maintenanceV2Message = maintenanceMsgInput.trim().ifBlank {
-                                                "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
-                                            }
+                                            maintenanceV2Message = msg
                                         ),
-                                        "تم تحديث رسالة الصيانة بنجاح"
+                                        "تم تحديث رسالة الصيانة لجميع الإصدارات"
                                     )
                                 },
                                 enabled = !isSaving,
@@ -596,31 +612,8 @@ fun AdminServerPanel(
                             )
                         }
 
-                        ServerToggleRow(
-                            title = "إيقاف الإصدارات قبل V1.0.0",
-                            subtitle = "يقفل فوراً كل النسخ القديمة المثبتة قبل هذا الإصدار دون التأثير على V1.0.0",
-                            checked = currentConfig.isMaintenanceMode,
-                            enabled = !isSaving,
-                            testTag = "server_toggle_block_legacy",
-                            onCheckedChange = { enabled ->
-                                saveConfig(
-                                    currentConfig.copy(
-                                        isMaintenanceMode = enabled,
-                                        maintenanceMessage = if (enabled) {
-                                            "تم إيقاف هذا الإصدار القديم من صلاتي. يرجى التحديث إلى الإصدار V1.0.0 للمتابعة."
-                                        } else {
-                                            currentConfig.maintenanceMessage
-                                        }
-                                    ),
-                                    if (enabled) "تم إيقاف جميع الإصدارات السابقة قبل V1.0.0" else "تم إعادة فتح الإصدارات السابقة"
-                                )
-                            }
-                        )
-
-                        HorizontalDivider()
-
                         Text(
-                            text = "للإصدارات الجديدة (الحد الأدنى لرقم البناء versionCode):",
+                            text = "اكتب أقل رقم إصدار مسموح به لكل تطبيق (مثال: 1.0.0 لمنع دخول 1.0.0(Beta) والأقدم، واتركه فارغاً لعدم القفل):",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -632,10 +625,11 @@ fun AdminServerPanel(
                             OutlinedTextField(
                                 value = minAppVersionInput,
                                 onValueChange = { value ->
-                                    minAppVersionInput = value.filter { it.isDigit() }.take(7)
+                                    if (value.length <= 40) minAppVersionInput = value
                                 },
                                 label = { Text("صلاتي") },
-                                supportingText = { Text("0 = بدون قفل") },
+                                placeholder = { Text("1.0.0") },
+                                supportingText = { Text("فارغ = بدون قفل") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
@@ -645,10 +639,11 @@ fun AdminServerPanel(
                             OutlinedTextField(
                                 value = minMgmtVersionInput,
                                 onValueChange = { value ->
-                                    minMgmtVersionInput = value.filter { it.isDigit() }.take(7)
+                                    if (value.length <= 40) minMgmtVersionInput = value
                                 },
                                 label = { Text("الإدارة") },
-                                supportingText = { Text("الحالي: ${BuildConfig.VERSION_CODE}") },
+                                placeholder = { Text("1.0.0") },
+                                supportingText = { Text("الحالي: ${BuildConfig.VERSION_NAME}") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
@@ -683,11 +678,22 @@ fun AdminServerPanel(
 
                         Button(
                             onClick = {
-                                val nextMinApp = minAppVersionInput.toIntOrNull() ?: 0
-                                val rawMinMgmt = minMgmtVersionInput.toIntOrNull() ?: 0
-                                if (rawMinMgmt > BuildConfig.VERSION_CODE) {
-                                    feedbackError = "لا يمكن تعيين الحد الأدنى لتطبيق الإدارة أعلى من إصدارك الحالي (${BuildConfig.VERSION_CODE}) حتى لا يُقفل جهازك."
+                                val nextMinApp = minAppVersionInput.trim()
+                                val nextMinMgmt = minMgmtVersionInput.trim()
+                                if (!VersionComparator.isValidVersionInput(nextMinApp)) {
+                                    feedbackError = "صيغة إصدار صلاتي غير صحيحة (مثال: 1.0.0 أو 1.0.0-beta)."
                                     return@Button
+                                }
+                                if (!VersionComparator.isValidVersionInput(nextMinMgmt)) {
+                                    feedbackError = "صيغة إصدار الإدارة غير صحيحة (مثال: 1.0.0 أو 1.0.0-beta)."
+                                    return@Button
+                                }
+                                if (nextMinMgmt.isNotEmpty()) {
+                                    val cmp = VersionComparator.compareVersions(nextMinMgmt, BuildConfig.VERSION_NAME)
+                                    if (cmp != null && cmp > 0) {
+                                        feedbackError = "لا يمكن تعيين الحد الأدنى لتطبيق الإدارة أعلى من إصدارك الحالي (${BuildConfig.VERSION_NAME}) حتى لا يُقفل جهازك."
+                                        return@Button
+                                    }
                                 }
                                 val trimmedUrl = forceUpdateUrlInput.trim()
                                 if (trimmedUrl.isNotEmpty() && !trimmedUrl.startsWith("https://")) {
@@ -696,12 +702,14 @@ fun AdminServerPanel(
                                 }
                                 saveConfig(
                                     currentConfig.copy(
-                                        minAppVersionCode = nextMinApp,
-                                        minManagementVersionCode = rawMinMgmt,
+                                        minAppVersionCode = 0,
+                                        minManagementVersionCode = 0,
+                                        minAppVersionName = nextMinApp,
+                                        minManagementVersionName = nextMinMgmt,
                                         forceUpdateMessage = forceUpdateMsgInput.trim(),
                                         forceUpdateUrl = trimmedUrl
                                     ),
-                                    "تم حفظ إعدادات إيقاف الإصدارات القديمة والتحديث الإجباري"
+                                    "تم حفظ إعدادات قفل الإصدارات القديمة برقم الإصدار"
                                 )
                             },
                             enabled = !isSaving,
@@ -770,6 +778,16 @@ fun AdminServerPanel(
                         }
                     }
                 }
+            }
+        }
+
+        val signedInAdmin = com.google.firebase.Firebase.auth.currentUser
+        if (signedInAdmin != null) {
+            item {
+                com.example.auth.LinkedSignInMethodsCard(
+                    user = signedInAdmin,
+                    isEnglish = false
+                )
             }
         }
 

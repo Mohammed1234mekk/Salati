@@ -198,6 +198,8 @@ service cloud.firestore {
         (!('maintenanceV2Message' in data) || (data.maintenanceV2Message is string && data.maintenanceV2Message.size() <= 400)) &&
         (!('minAppVersionCode' in data) || (data.minAppVersionCode is int && data.minAppVersionCode >= 0 && data.minAppVersionCode <= 1000000)) &&
         (!('minManagementVersionCode' in data) || (data.minManagementVersionCode is int && data.minManagementVersionCode >= 0 && data.minManagementVersionCode <= 1000000)) &&
+        (!('minAppVersionName' in data) || (data.minAppVersionName is string && data.minAppVersionName.size() <= 40)) &&
+        (!('minManagementVersionName' in data) || (data.minManagementVersionName is string && data.minManagementVersionName.size() <= 40)) &&
         (!('forceUpdateMessage' in data) || (data.forceUpdateMessage is string && data.forceUpdateMessage.size() <= 400)) &&
         (!('forceUpdateUrl' in data) || isValidHttpsUrl(data.forceUpdateUrl, 500)) &&
         data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
@@ -785,6 +787,7 @@ service cloud.firestore {
           'supportEnabled', 'broadcastMessage',
           'maintenanceV2Enabled', 'maintenanceV2Message',
           'minAppVersionCode', 'minManagementVersionCode',
+          'minAppVersionName', 'minManagementVersionName',
           'forceUpdateMessage', 'forceUpdateUrl',
           'updatedByUid', 'updatedAt'
         ]) &&

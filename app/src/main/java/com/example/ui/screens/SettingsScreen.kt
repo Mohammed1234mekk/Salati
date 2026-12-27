@@ -102,6 +102,7 @@ import coil.compose.AsyncImage
 import com.example.BuildConfig
 import com.example.R
 import com.example.auth.GitHubLogoVector
+import com.example.auth.LinkedSignInMethodsCard
 import com.example.auth.onGitHubSignInClicked
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.reloadCurrentUser
@@ -121,7 +122,8 @@ import androidx.compose.material.icons.filled.MyLocation
 import com.example.domain.model.PrayerType
 import com.example.domain.model.PresetCities
 import com.example.domain.model.ThemeMode
-import com.example.ui.components.VerifiedAdminBadge
+import com.example.ui.components.VerifiedAdminRoleTag
+import com.example.ui.components.adminRoleDisplayLabel
 import com.example.domain.model.UserPreferences
 import com.example.service.AlarmScheduler
 import com.example.service.AudioDownloadState
@@ -143,6 +145,7 @@ fun SettingsScreen(
     syncMessage: String?,
     audioState: AudioPlaybackState,
     isVerifiedAdmin: Boolean = false,
+    verifiedAdminRole: String? = null,
     displayNameOverride: String? = null,
     onEditName: (() -> Unit)? = null,
     offlineDownloads: Map<String, AudioDownloadState> = emptyMap(),
@@ -585,8 +588,9 @@ fun SettingsScreen(
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
                                         if (isVerifiedAdmin) {
-                                            VerifiedAdminBadge(
-                                                size = 19.dp,
+                                            VerifiedAdminRoleTag(
+                                                role = verifiedAdminRole ?: "ADMIN",
+                                                size = 18.dp,
                                                 testTag = "settings_admin_verified_badge"
                                             )
                                         }
@@ -605,13 +609,17 @@ fun SettingsScreen(
                                         }
                                     }
                                     if (isVerifiedAdmin) {
+                                        val roleTitle = adminRoleDisplayLabel(
+                                            verifiedAdminRole ?: "ADMIN",
+                                            lang == AppLanguage.ENGLISH
+                                        ) ?: tr("مشرف", "Admin")
                                         Surface(
                                             color = VerifiedBlue.copy(alpha = 0.14f),
                                             shape = RoundedCornerShape(50.dp),
                                             modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
                                         ) {
                                             Text(
-                                                text = tr("حساب موثّق · إدارة صلاتي", "Verified · Salati Admin"),
+                                                text = tr("حساب موثّق · $roleTitle", "Verified · $roleTitle"),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = VerifiedBlue,
@@ -749,6 +757,11 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+
+                            LinkedSignInMethodsCard(
+                                user = currentUser,
+                                isEnglish = lang == AppLanguage.ENGLISH
+                            )
 
                             OutlinedButton(
                                 onClick = {

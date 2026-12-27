@@ -103,7 +103,7 @@ import com.example.data.ServerConfigRepository
 import com.example.data.SupportChatRepository
 import com.example.data.SupportThreadDoc
 import com.example.domain.model.AppLanguage
-import com.example.ui.components.VerifiedAdminBadge
+import com.example.ui.components.VerifiedAdminRoleTag
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.tr
 import com.example.ui.theme.VerifiedBlue
@@ -143,7 +143,9 @@ data class SupportChatMessage(
 fun ContactChatSheet(
     onDismiss: () -> Unit,
     verifiedAdminUids: Set<String> = emptySet(),
-    isCurrentUserVerifiedAdmin: Boolean = false
+    verifiedAdminRoles: Map<String, String> = emptyMap(),
+    isCurrentUserVerifiedAdmin: Boolean = false,
+    currentUserAdminRole: String? = null
 ) {
     val context = LocalContext.current
     val lang = LocalAppLanguage.current
@@ -178,17 +180,18 @@ fun ContactChatSheet(
             ?.catch { }
             ?.collect { serverConfig = it }
     }
-    var liveVerifiedAdminUids by remember { mutableStateOf(verifiedAdminUids) }
+    var liveVerifiedAdminRoles by remember { mutableStateOf(verifiedAdminRoles) }
     var hasLiveBadgesEmission by remember { mutableStateOf(false) }
     LaunchedEffect(repo) {
-        repo?.observeVerifiedAdminUids()
+        repo?.observeVerifiedAdminRoles()
             ?.catch { }
             ?.collect {
-                liveVerifiedAdminUids = it
+                liveVerifiedAdminRoles = it
                 hasLiveBadgesEmission = true
             }
     }
-    val activeVerifiedUids = if (hasLiveBadgesEmission) liveVerifiedAdminUids else verifiedAdminUids
+    val activeVerifiedRoles = if (hasLiveBadgesEmission) liveVerifiedAdminRoles else verifiedAdminRoles
+    val activeVerifiedUids = if (hasLiveBadgesEmission) activeVerifiedRoles.keys else verifiedAdminUids
     val isCloudMode = currentUser != null && repo != null
 
     val messages = remember { mutableStateListOf<SupportChatMessage>() }
@@ -836,9 +839,15 @@ fun ContactChatSheet(
                             (msg.senderId.isNotBlank() && msg.senderId in activeVerifiedUids)
                         else -> false
                     }
+                    val senderRole = when {
+                        msg.isAdminReply -> activeVerifiedRoles[msg.senderId]
+                        msg.isFromUser -> currentUserAdminRole ?: activeVerifiedRoles[msg.senderId]
+                        else -> null
+                    }
                     ChatBubble(
                         message = msg,
                         isSenderVerified = isSenderVerified,
+                        senderRole = senderRole,
                         userDisplayName = currentUser?.displayName?.takeIf { it.isNotBlank() }
                             ?: tr("أنت", "You"),
                         onOpenImagePath = { previewImagePath = it },
@@ -1200,6 +1209,7 @@ fun ContactChatSheet(
 private fun ChatBubble(
     message: SupportChatMessage,
     isSenderVerified: Boolean,
+    senderRole: String? = null,
     userDisplayName: String,
     onOpenImagePath: (String) -> Unit,
     onOpenImageBitmap: (Bitmap) -> Unit,
@@ -1259,7 +1269,8 @@ private fun ChatBubble(
                             color = MaterialTheme.colorScheme.primary
                         )
                         if (isSenderVerified) {
-                            VerifiedAdminBadge(
+                            VerifiedAdminRoleTag(
+                                role = senderRole ?: "ADMIN",
                                 size = 14.dp,
                                 testTag = "chat_admin_verified_badge_${message.id}"
                             )
@@ -1276,10 +1287,10 @@ private fun ChatBubble(
                             fontWeight = FontWeight.Bold,
                             color = contentColor.copy(alpha = 0.92f)
                         )
-                        VerifiedAdminBadge(
+                        VerifiedAdminRoleTag(
+                            role = senderRole ?: "ADMIN",
+                            onDarkBubble = true,
                             size = 13.dp,
-                            badgeColor = contentColor,
-                            checkColor = MaterialTheme.colorScheme.primary,
                             testTag = "chat_user_verified_badge_${message.id}"
                         )
                     }

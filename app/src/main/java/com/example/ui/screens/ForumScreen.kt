@@ -99,7 +99,7 @@ import com.example.data.ForumUrlKind
 import com.example.data.LocalForumPost
 import com.example.data.SupportChatRepository
 import com.example.domain.model.AppLanguage
-import com.example.ui.components.VerifiedAdminBadge
+import com.example.ui.components.VerifiedAdminRoleTag
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.tr
 import com.example.ui.theme.SuccessJade
@@ -140,23 +140,25 @@ private data class ForumDisplayPost(
 fun ForumScreen(
     onBack: () -> Unit,
     verifiedAdminUids: Set<String> = emptySet(),
+    verifiedAdminRoles: Map<String, String> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lang = LocalAppLanguage.current
     val repo = remember(context) { runCatching { ForumRepository(context) }.getOrNull() }
     val supportRepo = remember(context) { runCatching { SupportChatRepository(context) }.getOrNull() }
-    var liveVerifiedAdminUids by remember { mutableStateOf(verifiedAdminUids) }
+    var liveVerifiedAdminRoles by remember { mutableStateOf(verifiedAdminRoles) }
     var hasLiveBadgesEmission by remember { mutableStateOf(false) }
     LaunchedEffect(supportRepo) {
-        supportRepo?.observeVerifiedAdminUids()
+        supportRepo?.observeVerifiedAdminRoles()
             ?.catch { }
             ?.collect {
-                liveVerifiedAdminUids = it
+                liveVerifiedAdminRoles = it
                 hasLiveBadgesEmission = true
             }
     }
-    val activeVerifiedUids = if (hasLiveBadgesEmission) liveVerifiedAdminUids else verifiedAdminUids
+    val activeVerifiedRoles = if (hasLiveBadgesEmission) liveVerifiedAdminRoles else verifiedAdminRoles
+    val activeVerifiedUids = if (hasLiveBadgesEmission) activeVerifiedRoles.keys else verifiedAdminUids
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -477,6 +479,7 @@ fun ForumScreen(
                                 isAuthorVerified = !post.isLocalOnly &&
                                     post.authorId.isNotBlank() &&
                                     post.authorId in activeVerifiedUids,
+                                authorRole = activeVerifiedRoles[post.authorId],
                                 formattedTime = timeFmt.format(Date(post.createdAtMillis)),
                                 isInlinePlaying = activeInlineVideoPostId == post.id,
                                 onToggleInlinePlay = {
@@ -617,6 +620,7 @@ fun ForumScreen(
 private fun ForumPostCard(
     post: ForumDisplayPost,
     isAuthorVerified: Boolean,
+    authorRole: String? = null,
     formattedTime: String,
     isInlinePlaying: Boolean,
     onToggleInlinePlay: () -> Unit,
@@ -688,8 +692,9 @@ private fun ForumPostCard(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         if (isAuthorVerified) {
-                            VerifiedAdminBadge(
-                                size = 16.dp,
+                            VerifiedAdminRoleTag(
+                                role = authorRole ?: "ADMIN",
+                                size = 15.dp,
                                 testTag = "forum_admin_verified_badge_${post.id}"
                             )
                         }

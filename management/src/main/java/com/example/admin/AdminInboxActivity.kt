@@ -381,7 +381,13 @@ private fun AdminInboxRoot() {
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        if (serverVersionConfig.minManagementVersionCode > com.example.BuildConfig.VERSION_CODE) {
+        if (com.example.data.VersionComparator.isOutdated(
+                currentVersionName = com.example.BuildConfig.VERSION_NAME,
+                currentVersionCode = com.example.BuildConfig.VERSION_CODE,
+                minVersionName = serverVersionConfig.minManagementVersionName,
+                minVersionCode = serverVersionConfig.minManagementVersionCode
+            )
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -418,21 +424,61 @@ private fun AdminInboxRoot() {
                             }
                         }
                         Text(
-                            text = "تم إيقاف هذا الإصدار",
+                            text = "تحديث جديد",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center
                         )
                         Text(
                             text = serverVersionConfig.forceUpdateMessage.ifBlank {
-                                "تم إيقاف هذا الإصدار من إدارة صلاتي (${com.example.BuildConfig.VERSION_NAME}). يرجى تثبيت أحدث إصدار للمتابعة."
+                                "يتوفر تحديث جديد من إدارة صلاتي. إصدارك الحالي (${com.example.BuildConfig.VERSION_NAME}) قديم، يرجى تثبيت أحدث إصدار للمتابعة."
                             },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
-                        val updateUrl = serverVersionConfig.forceUpdateUrl.takeIf { it.startsWith("https://") }
+                        val updateUrl = serverVersionConfig.forceUpdateUrl.trim().takeIf { it.startsWith("https://") }
                         if (!updateUrl.isNullOrBlank()) {
+                            Surface(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            android.content.Intent(
+                                                android.content.Intent.ACTION_VIEW,
+                                                android.net.Uri.parse(updateUrl)
+                                            )
+                                        )
+                                    }
+                                },
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        0.8.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .testTag("admin_force_update_visible_link_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "رابط التحديث:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = updateUrl,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
+                                    )
+                                }
+                            }
                             Button(
                                 onClick = {
                                     runCatching {
@@ -485,6 +531,11 @@ private fun AdminInboxRoot() {
             }
             return@Surface
         }
+        com.example.auth.PendingAccountLinkDialogHost(
+            isEnglish = false,
+            onLinked = { adminCheckNonce++ }
+        )
+
         when {
             !hasPinConfigured -> key("pin_setup") {
                 PinLockScreen(
@@ -1287,6 +1338,12 @@ private fun AdminInboxMainScreen(
     var knownUnreadKey by remember { mutableStateOf<Set<String>?>(null) }
     var activeThread by remember { mutableStateOf<SupportThreadDoc?>(null) }
     var messages by remember { mutableStateOf<List<SupportMessageDoc>>(emptyList()) }
+    var liveVerifiedRoles by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(repository) {
+        repository.observeVerifiedAdminRoles()
+            .catch { }
+            .collect { liveVerifiedRoles = it }
+    }
     var cloudAdmins by remember { mutableStateOf<List<AdminMemberDoc>>(emptyList()) }
     var allRequests by remember { mutableStateOf<List<AdminRequestDoc>>(emptyList()) }
     var pendingRequests by remember { mutableStateOf<List<AdminRequestDoc>>(emptyList()) }
@@ -2430,11 +2487,16 @@ private fun AdminInboxMainScreen(
                                             }
                                         )
                                         if (isAdminMsg) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Verified,
-                                                contentDescription = "مشرف موثّق",
-                                                tint = VerifiedBlue,
-                                                modifier = Modifier.size(13.dp)
+                                            val fallbackRole = when {
+                                                isPrimaryOwner -> "OWNER"
+                                                isManager -> "MANAGER"
+                                                else -> "ADMIN"
+                                            }
+                                            val msgRole = liveVerifiedRoles[msg.senderId] ?: fallbackRole
+                                            com.example.ui.components.VerifiedAdminRoleTag(
+                                                role = msgRole,
+                                                onDarkBubble = true,
+                                                size = 13.dp
                                             )
                                         }
                                     }
