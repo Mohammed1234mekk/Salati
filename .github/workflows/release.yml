@@ -166,13 +166,88 @@ jobs:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
+          set -euo pipefail
           if [ -z "$RELEASE_KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
             echo "::error::Missing required GitHub Secrets: RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD."
             exit 1
           fi
           printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
           echo "Release keystore decoded."
+
+          python3 - <<'PY'
+          import os, subprocess, sys
+
+          keystore = "my-upload-key.jks"
+          store_pass = os.environ["STORE_PASSWORD"]
+          key_pass = os.environ["KEY_PASSWORD"]
+          explicit_alias = os.environ.get("KEY_ALIAS", "").strip()
+
+          def run_keytool(args):
+              return subprocess.run(
+                  ["keytool", "-J-Duser.language=en", "-J-Duser.country=US", *args],
+                  capture_output=True,
+                  text=True,
+              )
+
+          listed = run_keytool(["-list", "-v", "-keystore", keystore, "-storepass:env", "STORE_PASSWORD"])
+          if listed.returncode != 0:
+              print("::error::Failed to open release keystore. Verify RELEASE_KEYSTORE_BASE64 and STORE_PASSWORD.")
+              sys.stderr.write(listed.stderr or listed.stdout)
+              sys.exit(1)
+
+          aliases = []
+          current_alias = None
+          for line in listed.stdout.splitlines():
+              if line.startswith("Alias name:"):
+                  current_alias = line.split(":", 1)[1].strip()
+              elif line.startswith("Entry type:") and current_alias is not None:
+                  entry_type = line.split(":", 1)[1].strip()
+                  if "PrivateKeyEntry" in entry_type:
+                      aliases.append(current_alias)
+                  current_alias = None
+
+          if not aliases:
+              print("::error::No PrivateKeyEntry found in my-upload-key.jks.")
+              sys.exit(1)
+
+          if "upload" in aliases:
+              print("Keystore already contains PrivateKeyEntry alias 'upload'.")
+              sys.exit(0)
+
+          if explicit_alias:
+              if explicit_alias not in aliases:
+                  print(f"::error::Secret KEY_ALIAS '{explicit_alias}' not found in keystore. Available key aliases: {aliases}")
+                  sys.exit(1)
+              source_alias = explicit_alias
+          elif len(aliases) == 1:
+              source_alias = aliases[0]
+          else:
+              print(f"::error::Multiple PrivateKeyEntry aliases found ({aliases}) and none is 'upload'. Set GitHub Secret KEY_ALIAS to pick the right one.")
+              sys.exit(1)
+
+          print(f"Keystore alias '{source_alias}' detected; normalizing temporary CI copy to 'upload' (key and certificate unchanged).")
+          renamed = run_keytool([
+              "-changealias",
+              "-keystore", keystore,
+              "-storepass:env", "STORE_PASSWORD",
+              "-alias", source_alias,
+              "-destalias", "upload",
+              "-keypass:env", "KEY_PASSWORD",
+          ])
+          if renamed.returncode != 0:
+              print("::error::Failed to rename keystore alias to 'upload'. Verify KEY_PASSWORD matches the key.")
+              sys.stderr.write(renamed.stderr or renamed.stdout)
+              sys.exit(1)
+
+          verified = run_keytool(["-list", "-alias", "upload", "-keystore", keystore, "-storepass:env", "STORE_PASSWORD"])
+          if verified.returncode != 0:
+              print("::error::Alias normalization verification failed.")
+              sys.exit(1)
+
+          print("Release keystore verified and ready with alias 'upload'.")
+          PY
 
       - name: Build signed Release APKs and AABs
         env:
