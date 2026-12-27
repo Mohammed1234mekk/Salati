@@ -696,7 +696,7 @@ fun AdminServerPanel(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "إدارة صلاتي · إصدار النظام",
+                            text = "إدارة صلاتي · نسخة تجريبية",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -707,7 +707,7 @@ fun AdminServerPanel(
                         modifier = Modifier.testTag("admin_app_version_badge")
                     ) {
                         Text(
-                            text = "v${BuildConfig.VERSION_NAME}",
+                            text = BuildConfig.VERSION_NAME,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = WarmGoldGlow,

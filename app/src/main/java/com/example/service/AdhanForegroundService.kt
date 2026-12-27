@@ -56,6 +56,7 @@ class AdhanForegroundService : Service() {
     private var windowManager: WindowManager? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var streamWatchdog: Runnable? = null
+    private var maxDurationWatchdog: Runnable? = null
 
     private var currentPrayerType: PrayerType = PrayerType.FAJR
     private var currentMuezzinId: String = "alafasy"
@@ -113,10 +114,13 @@ class AdhanForegroundService : Service() {
                 }
 
                 if (!startedFg) {
+                    notifyAdhanFinished(this)
                     stopSelf()
                     return START_NOT_STICKY
                 }
 
+                _isAdhanActive.value = true
+                scheduleMaxDurationGuard()
                 acquireWakeLock()
                 vibrateGently()
                 showOverlayIfPermitted(prayerType, muezzinId, isPreview, lang)
@@ -518,6 +522,16 @@ class AdhanForegroundService : Service() {
         overlayView = null
     }
 
+    private fun scheduleMaxDurationGuard() {
+        maxDurationWatchdog?.let { mainHandler.removeCallbacks(it) }
+        val guard = Runnable {
+            Log.w(TAG, "Max Adhan duration reached — auto-closing overlay & releasing wake lock to save battery")
+            stopAllAndFinish(completedNaturally = true)
+        }
+        maxDurationWatchdog = guard
+        mainHandler.postDelayed(guard, MAX_ADHAN_DURATION_MS)
+    }
+
     private fun cancelWatchdog() {
         streamWatchdog?.let { mainHandler.removeCallbacks(it) }
         streamWatchdog = null
@@ -525,6 +539,8 @@ class AdhanForegroundService : Service() {
 
     private fun releasePlayer() {
         cancelWatchdog()
+        maxDurationWatchdog?.let { mainHandler.removeCallbacks(it) }
+        maxDurationWatchdog = null
         abandonAudioFocus()
         mediaPlayer?.let {
             try {
@@ -548,6 +564,7 @@ class AdhanForegroundService : Service() {
             }
         }
         wakeLock = null
+        notifyAdhanFinished(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (completedNaturally && !currentIsPreview) {
             postCompletedSummaryNotification(this, currentPrayerType, currentMuezzinId, currentLang)
@@ -565,6 +582,7 @@ class AdhanForegroundService : Service() {
             } catch (_: Exception) {
             }
         }
+        notifyAdhanFinished(this)
         super.onDestroy()
     }
 
@@ -624,12 +642,26 @@ class AdhanForegroundService : Service() {
     companion object {
         private const val TAG = "AdhanService"
         private const val STREAM_TIMEOUT_MS = 6_000L
+        const val MAX_ADHAN_DURATION_MS = 4 * 60 * 1000L + 30_000L
         const val CHANNEL_SERVICE_ID = "salati_adhan_service_v2"
         const val CHANNEL_SOUND_PREFIX = "salati_adhan_sound_v2_"
         const val NOTIFICATION_ID = 7701
         const val ACTION_START_ADHAN = "com.example.salati.START_ADHAN"
         const val ACTION_STOP_ADHAN = "com.example.salati.STOP_ADHAN"
+        const val ACTION_ADHAN_FINISHED = "com.example.salati.ADHAN_FINISHED"
         const val EXTRA_APP_LANG = "extra_app_lang"
+
+        private val _isAdhanActive = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val isAdhanActive: kotlinx.coroutines.flow.StateFlow<Boolean> = _isAdhanActive
+
+        private fun notifyAdhanFinished(context: Context) {
+            _isAdhanActive.value = false
+            runCatching {
+                context.sendBroadcast(
+                    Intent(ACTION_ADHAN_FINISHED).setPackage(context.packageName)
+                )
+            }
+        }
 
         fun soundChannelId(muezzinId: String, prayerType: PrayerType = PrayerType.DHUHR): String {
             val resId = OfflineAudioManager.bundledAdhanResId(muezzinId, prayerType)

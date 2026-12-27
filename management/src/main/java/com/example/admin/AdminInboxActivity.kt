@@ -201,8 +201,13 @@ private fun AdminInboxRoot() {
     }
     var hasPinConfigured by remember { mutableStateOf(pinManager.hasPin()) }
     var isPinUnlocked by rememberSaveable { mutableStateOf(false) }
-    var adminProfile by remember { mutableStateOf(profileManager.load()) }
-    var showProfileEditor by remember { mutableStateOf(false) }
+    var adminProfile by remember(currentUser?.uid) {
+        mutableStateOf(profileManager.load(currentUser?.uid))
+    }
+    var isCheckingAdminProfile by remember(currentUser?.uid) {
+        mutableStateOf(currentUser != null && !adminProfile.isComplete)
+    }
+    var showProfileEditor by remember(currentUser?.uid) { mutableStateOf(false) }
     var isCheckingAdmin by remember { mutableStateOf(false) }
     var adminAccessCheck by remember { mutableStateOf<AdminAccessCheck?>(null) }
     var adminCheckNonce by remember { mutableIntStateOf(0) }
@@ -283,6 +288,55 @@ private fun AdminInboxRoot() {
 
     val isVerifiedAdmin = adminAccessCheck is AdminAccessCheck.VerifiedAdmin
     val isPrimaryOwner = (adminAccessCheck as? AdminAccessCheck.VerifiedAdmin)?.isPrimaryOwner == true
+
+    // Restore saved admin/owner name & phone from Firestore so it persists across sign-ins and reinstalls
+    LaunchedEffect(currentUser?.uid, isVerifiedAdmin, repository) {
+        val user = currentUser
+        if (user == null || !isVerifiedAdmin || repository == null) {
+            isCheckingAdminProfile = false
+            return@LaunchedEffect
+        }
+        val uid = user.uid
+        val localUidProfile = profileManager.load(uid)
+        if (localUidProfile.isComplete) {
+            adminProfile = localUidProfile
+            isCheckingAdminProfile = false
+            // Keep Firestore copy in sync silently for future logins on new devices
+            runCatching {
+                val cloud = repository.fetchOwnAdminProfile()
+                if (cloud == null || cloud.first.length < 2 || cloud.second.length < 7) {
+                    repository.saveOwnAdminProfile(localUidProfile.fullName, localUidProfile.phoneE164)
+                }
+            }
+            return@LaunchedEffect
+        }
+
+        isCheckingAdminProfile = true
+        val cloudPair = repository.fetchOwnAdminProfile()
+        val cloudName = cloudPair?.first.orEmpty()
+        val cloudPhone = cloudPair?.second.orEmpty()
+        val normalizedCloudPhone = if (cloudPhone.isNotBlank()) {
+            AdminProfileManager.normalizePhoneE164(cloudPhone) ?: cloudPhone
+        } else ""
+
+        if (cloudName.length >= 2 && normalizedCloudPhone.length >= 7) {
+            val restored = profileManager.saveProfile(cloudName, normalizedCloudPhone, uid)
+                .getOrNull()
+                ?: AdminProfile(cloudName, normalizedCloudPhone, System.currentTimeMillis())
+            adminProfile = restored
+        } else {
+            val legacy = profileManager.loadLegacyFallback()
+            if (legacy.isComplete && isPrimaryOwner) {
+                val migrated = profileManager.saveProfile(legacy.fullName, legacy.phoneE164, uid)
+                    .getOrNull() ?: legacy
+                adminProfile = migrated
+                runCatching { repository.saveOwnAdminProfile(migrated.fullName, migrated.phoneE164) }
+            } else if (cloudName.isNotBlank() || normalizedCloudPhone.isNotBlank()) {
+                adminProfile = AdminProfile(cloudName, normalizedCloudPhone, 0L)
+            }
+        }
+        isCheckingAdminProfile = false
+    }
 
     // Auto-submit PENDING admin request for newly signed-in verified accounts, and notify on status transitions
     LaunchedEffect(currentUser?.uid, adminAccessCheck, repository) {
@@ -496,13 +550,26 @@ private fun AdminInboxRoot() {
                 profileManager = profileManager,
                 signedEmail = currentUser?.email.orEmpty(),
                 existingRequest = ownAdminRequest,
-                onSignOut = safeSignOut
+                onSignOut = safeSignOut,
+                uid = currentUser?.uid
             )
+
+            isCheckingAdminProfile -> Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(modifier = Modifier.testTag("admin_profile_loading_indicator"))
+            }
 
             !adminProfile.isComplete || showProfileEditor -> AdminMandatoryProfileScreen(
                 profileManager = profileManager,
+                uid = currentUser?.uid,
+                initialProfile = adminProfile,
                 allowCancel = adminProfile.isComplete,
                 onCancel = { showProfileEditor = false },
+                onSaveToCloud = { saved ->
+                    repository.saveOwnAdminProfile(saved.fullName, saved.phoneE164)
+                },
                 onCompleted = { updated ->
                     adminProfile = updated
                     showProfileEditor = false
@@ -1674,6 +1741,11 @@ private fun AdminInboxMainScreen(
                             scope.launch {
                                 repository.removeAdmin(email, reassignToUid, reassignToName)
                                     .onSuccess { movedCount ->
+                                        directoryManager.saveLocalAdmins(
+                                            directoryManager.loadLocalAdmins().filterNot {
+                                                it.email.equals(email, ignoreCase = true)
+                                            }
+                                        )
                                         val msg = if (movedCount > 0) {
                                             if (!reassignToUid.isNullOrBlank()) {
                                                 "تم إلغاء الأدمن ونقل $movedCount محادثة إلى ${reassignToName ?: "الأدمن المحدد"}"
@@ -1681,11 +1753,23 @@ private fun AdminInboxMainScreen(
                                                 "تم إلغاء الأدمن ونقل $movedCount محادثة إلى قائمة غير معيّنة"
                                             }
                                         } else {
-                                            "تم إلغاء صلاحية الأدمن وسحب التوثيق فوراً"
+                                            "تم إلغاء صلاحية الأدمن وإزالته بالكامل"
                                         }
                                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                     }
                                     .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذّر إلغاء صلاحية الأدمن" }
+                                isAdminBusy = false
+                            }
+                        },
+                        onDeleteRequest = { req ->
+                            isAdminBusy = true
+                            adminErrorMsg = null
+                            scope.launch {
+                                repository.deleteAdminRequest(req.userId)
+                                    .onSuccess {
+                                        Toast.makeText(context, "تم حذف الطلب بنجاح", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذّر حذف الطلب" }
                                 isAdminBusy = false
                             }
                         },
@@ -1764,6 +1848,11 @@ private fun AdminInboxMainScreen(
                             scope.launch {
                                 repository.removeAdmin(email)
                                     .onSuccess {
+                                        directoryManager.saveLocalAdmins(
+                                            directoryManager.loadLocalAdmins().filterNot {
+                                                it.email.equals(email, ignoreCase = true)
+                                            }
+                                        )
                                         Toast.makeText(context, "تم حذف البريد وسحب الصلاحية فوراً", Toast.LENGTH_SHORT).show()
                                     }
                                     .onFailure { adminErrorMsg = it.localizedMessage ?: "تعذّر حذف البريد" }
@@ -2594,10 +2683,15 @@ private fun AdminInboxMainScreen(
                 scope.launch {
                     repository.removeAdmin(email)
                         .onSuccess { movedCount ->
+                            directoryManager.saveLocalAdmins(
+                                directoryManager.loadLocalAdmins().filterNot {
+                                    it.email.equals(email, ignoreCase = true)
+                                }
+                            )
                             val msg = if (movedCount > 0) {
                                 "تم إلغاء الأدمن ونقل $movedCount محادثة مفتوحة إلى قائمة غير معيّنة"
                             } else {
-                                "تم إلغاء صلاحية الأدمن وسحب التوثيق فوراً"
+                                "تم إلغاء صلاحية الأدمن وإزالته بالكامل"
                             }
                             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                         }

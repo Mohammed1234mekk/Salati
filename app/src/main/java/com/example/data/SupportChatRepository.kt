@@ -982,8 +982,14 @@ class SupportChatRepository(
 
             val matchingReqs = runCatching {
                 db.collection("adminRequests").whereEqualTo("email", email).get().await().documents
-            }.getOrDefault(emptyList())
+            }.getOrDefault(emptyList()).toMutableList()
             val targetUid = activatedUid ?: matchingReqs.firstOrNull()?.id
+            if (!targetUid.isNullOrBlank() && matchingReqs.none { it.id == targetUid }) {
+                runCatching {
+                    val directReq = db.collection("adminRequests").document(targetUid).get().await()
+                    if (directReq.exists()) matchingReqs.add(directReq)
+                }
+            }
 
             val safeReassignUid = if (cleanTargetReassignUid.isNotEmpty() && cleanTargetReassignUid != targetUid) {
                 cleanTargetReassignUid
@@ -1023,15 +1029,10 @@ class SupportChatRepository(
             revokeBatch.delete(db.collection("approvedAdminEmails").document(sha256Hex(email)))
             if (!targetUid.isNullOrBlank()) {
                 revokeBatch.delete(db.collection("verifiedAdmins").document(targetUid))
+                revokeBatch.delete(db.collection("adminProfiles").document(targetUid))
             }
             for (reqDoc in matchingReqs) {
-                revokeBatch.update(
-                    reqDoc.reference,
-                    mapOf(
-                        "status" to "SUSPENDED",
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
+                revokeBatch.delete(reqDoc.reference)
             }
             revokeBatch.commit().await()
 
@@ -1053,6 +1054,134 @@ class SupportChatRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Permanently removes a non-approved admin waitlist request document (Owner only).
+     */
+    suspend fun deleteAdminRequest(userId: String): Result<Unit> {
+        val cleanUid = userId.trim()
+        val path = "adminRequests/$cleanUid"
+        return try {
+            requirePrimaryOwner()
+            require(cleanUid.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$"))) { "Invalid userId" }
+            db.collection("adminRequests").document(cleanUid).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Restores the signed-in admin or Primary Owner's saved name & phone from Firestore
+     * so they never have to re-enter it on subsequent sign-ins or reinstalls.
+     */
+    suspend fun fetchOwnAdminProfile(): Pair<String, String>? {
+        val user = auth.currentUser ?: return null
+        val uid = user.uid
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        var foundName = ""
+        var foundPhone = ""
+
+        runCatching {
+            val ref = db.collection("adminProfiles").document(uid)
+            val snap = runCatching { ref.get(Source.SERVER).await() }
+                .getOrElse { ref.get().await() }
+            if (snap.exists()) {
+                foundName = snap.getString("displayName")?.trim().orEmpty()
+                foundPhone = snap.getString("phone")?.trim().orEmpty()
+            }
+        }
+
+        if ((foundName.length < 2 || foundPhone.length < 7) &&
+            email.isNotEmpty() &&
+            email != PRIMARY_OWNER_EMAIL.lowercase()
+        ) {
+            runCatching {
+                val snap = db.collection("admins").document(email).get().await()
+                if (snap.exists()) {
+                    if (foundName.length < 2) foundName = snap.getString("displayName")?.trim().orEmpty()
+                    if (foundPhone.length < 7) foundPhone = snap.getString("phone")?.trim().orEmpty()
+                }
+            }
+        }
+
+        if (foundName.length < 2 || foundPhone.length < 7) {
+            runCatching {
+                val snap = db.collection("adminRequests").document(uid).get().await()
+                if (snap.exists()) {
+                    if (foundName.length < 2) foundName = snap.getString("displayName")?.trim().orEmpty()
+                    if (foundPhone.length < 7) foundPhone = snap.getString("phone")?.trim().orEmpty()
+                }
+            }
+        }
+
+        return if (foundName.isNotBlank() || foundPhone.isNotBlank()) {
+            foundName to foundPhone
+        } else null
+    }
+
+    /**
+     * Persists the signed-in admin or Primary Owner's name & phone to Firestore /adminProfiles/{uid}.
+     */
+    suspend fun saveOwnAdminProfile(fullName: String, phoneE164: String): Result<Unit> {
+        val user = auth.currentUser ?: return Result.failure(IllegalStateException("غير مسجّل الدخول"))
+        val uid = user.uid
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        val cleanName = fullName.trim().take(80)
+        val cleanPhone = phoneE164.trim().take(24)
+        val path = "adminProfiles/$uid"
+        return try {
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "displayName" to cleanName,
+                "phone" to cleanPhone,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (email.isNotEmpty()) {
+                payload["email"] = email.take(160)
+            }
+            val ref = db.collection("adminProfiles").document(uid)
+            val snap = runCatching { ref.get().await() }.getOrNull()
+            if (snap?.exists() == true) {
+                ref.update(
+                    mapOf(
+                        "displayName" to cleanName,
+                        "phone" to cleanPhone,
+                        "email" to email.take(160),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(payload).await()
+            }
+            // Best-effort sync displayName on admins/{email} for co-admins
+            if (email.isNotEmpty() && email != PRIMARY_OWNER_EMAIL.lowercase()) {
+                runCatching {
+                    val adminRef = db.collection("admins").document(email)
+                    val adminSnap = adminRef.get().await()
+                    if (adminSnap.exists() && adminSnap.getBoolean("suspended") != true) {
+                        adminRef.update(
+                            mapOf(
+                                "accountCreated" to true,
+                                "activatedUid" to uid,
+                                "displayName" to cleanName,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }

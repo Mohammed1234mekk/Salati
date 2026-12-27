@@ -1,12 +1,19 @@
 package com.example.ui.overlay
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -93,6 +100,49 @@ class AdhanAlertActivity : ComponentActivity() {
         activeMuezzinId = intent?.getStringExtra(AlarmScheduler.EXTRA_MUEZZIN_ID) ?: "alafasy"
     }
 
+    private var hasObservedActive = false
+    private val finishedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AdhanForegroundService.ACTION_ADHAN_FINISHED) {
+                closeAndReleaseScreen()
+            }
+        }
+    }
+
+    private fun closeAndReleaseScreen() {
+        if (isFinishing || isDestroyed) return
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            runCatching { finishAndRemoveTask() }.onFailure { finish() }
+        } else {
+            finish()
+        }
+    }
+
+    private fun registerAdhanLifecycleObservers() {
+        ContextCompat.registerReceiver(
+            this,
+            finishedReceiver,
+            IntentFilter(AdhanForegroundService.ACTION_ADHAN_FINISHED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        lifecycleScope.launch {
+            AdhanForegroundService.isAdhanActive.collect { active ->
+                if (active) {
+                    hasObservedActive = true
+                } else if (hasObservedActive) {
+                    closeAndReleaseScreen()
+                }
+            }
+        }
+        // Fallback safety guard in case AdhanAlertActivity was opened from a sound-only fallback
+        // notification without an active foreground service: never keep the screen on forever.
+        lifecycleScope.launch {
+            delay(AdhanForegroundService.MAX_ADHAN_DURATION_MS)
+            closeAndReleaseScreen()
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -100,11 +150,18 @@ class AdhanAlertActivity : ComponentActivity() {
         applyIntentExtras(intent)
     }
 
+    override fun onDestroy() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        runCatching { unregisterReceiver(finishedReceiver) }
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         wakeAndShowOverLockScreen()
         enableEdgeToEdge()
         applyIntentExtras(intent)
+        registerAdhanLifecycleObservers()
 
         setContent {
             val prayerType = activePrayerType
@@ -200,7 +257,7 @@ class AdhanAlertActivity : ComponentActivity() {
                         Button(
                             onClick = {
                                 AdhanForegroundService.stop(this@AdhanAlertActivity)
-                                finish()
+                                closeAndReleaseScreen()
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = WarmGoldGlow,

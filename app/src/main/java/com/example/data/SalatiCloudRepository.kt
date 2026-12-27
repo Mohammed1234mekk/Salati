@@ -97,6 +97,22 @@ class SalatiCloudRepository(
         )
     }
 
+    suspend fun fetchSavedDisplayName(userId: String): String? {
+        return try {
+            val uid = requireUserId()
+            if (uid != userId) return null
+            val docRef = db.collection("users").document(uid)
+            val snap = runCatching { docRef.get(com.google.firebase.firestore.Source.SERVER).await() }
+                .getOrElse { docRef.get().await() }
+            if (!snap.exists()) null
+            else snap.getString("displayName")?.trim()?.takeIf { it.length >= 2 }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun saveUserSettings(prefs: UserPreferences, displayName: String?): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}"
         return try {

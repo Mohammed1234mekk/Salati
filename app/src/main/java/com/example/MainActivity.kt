@@ -101,6 +101,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.ForumRepository
+import com.example.data.SalatiCloudRepository
 import com.example.data.ServerConfigDoc
 import com.example.data.ServerConfigRepository
 import com.example.data.SupportChatRepository
@@ -267,7 +268,37 @@ private fun MainScaffoldContent(
     var savedProfileName by remember(currentUser?.uid) {
         mutableStateOf(currentUser?.uid?.let { ProfileNameStore.getSavedName(context, it) })
     }
+    var isCheckingSavedName by remember(currentUser?.uid) {
+        mutableStateOf(currentUser != null && savedProfileName == null)
+    }
     var showEditNameDialog by remember(currentUser?.uid) { mutableStateOf(false) }
+
+    LaunchedEffect(currentUser?.uid) {
+        val user = currentUser
+        if (user == null) {
+            isCheckingSavedName = false
+            return@LaunchedEffect
+        }
+        val local = ProfileNameStore.getSavedName(context, user.uid)
+        if (local != null) {
+            savedProfileName = local
+            isCheckingSavedName = false
+            return@LaunchedEffect
+        }
+        isCheckingSavedName = true
+        val cloudRepo = runCatching { SalatiCloudRepository(context) }.getOrNull()
+        val fromCloud = cloudRepo?.fetchSavedDisplayName(user.uid)
+        val fromAuth = user.displayName?.trim()?.takeIf { it.length >= 2 }
+        val resolved = fromCloud ?: fromAuth
+        if (resolved != null) {
+            ProfileNameStore.saveName(context, user.uid, resolved)
+            savedProfileName = resolved
+            if (fromCloud == null) {
+                runCatching { cloudRepo?.saveUserSettings(prefs, resolved) }
+            }
+        }
+        isCheckingSavedName = false
+    }
     val maintenanceScope = rememberCoroutineScope()
     val serverRepo = remember(context) { runCatching { ServerConfigRepository(context) }.getOrNull() }
     var serverConfig by remember { mutableStateOf(ServerConfigDoc()) }
@@ -810,7 +841,7 @@ private fun MainScaffoldContent(
         )
     }
 
-    if (currentUser != null && (savedProfileName == null || showEditNameDialog)) {
+    if (currentUser != null && ((!isCheckingSavedName && savedProfileName == null) || showEditNameDialog)) {
         MandatoryNameDialog(
             context = context,
             user = currentUser,

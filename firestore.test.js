@@ -1558,3 +1558,105 @@ test("Extended prayerOverrides fields and prayer/Hijri audit logs stay strictly 
   await assertSucceeds(ownerDb.collection("securityAuditLogs").doc("log_cfg_ok_4").set(cfgLog(ADMIN_UID, "PRAYER_MANUAL_REFRESH")));
 });
 
+test("adminProfiles allows self read/write for verified admins & Owner, denies others, and lets Owner delete on admin removal", async () => {
+  const now = new Date(Date.now() - 5000);
+  const CO_UID = "co_admin_profile_uid";
+  const CO_EMAIL = "co.profile@gmail.com";
+  const ownerDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const coDb = testEnv.authenticatedContext(CO_UID, { email: CO_EMAIL, email_verified: true }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const anonDb = testEnv.unauthenticatedContext().firestore();
+
+  // Owner registers co-admin
+  await assertSucceeds(
+    ownerDb.collection("admins").doc(CO_EMAIL).set({
+      email: CO_EMAIL,
+      displayName: "سارة أحمد",
+      phone: "+201012345678",
+      suspended: false,
+      addedByUid: ADMIN_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Regular users & unauthenticated users cannot read/write adminProfiles
+  await assertFails(anonDb.collection("adminProfiles").doc(CO_UID).get());
+  await assertFails(
+    aliceDb.collection("adminProfiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "مستخدم عادي",
+      phone: "+201012345678",
+      email: "alice@example.com",
+      updatedAt: now,
+    })
+  );
+
+  // Co-admin creates and updates own adminProfile
+  await assertSucceeds(
+    coDb.collection("adminProfiles").doc(CO_UID).set({
+      userId: CO_UID,
+      displayName: "سارة أحمد",
+      phone: "+201012345678",
+      email: CO_EMAIL,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(coDb.collection("adminProfiles").doc(CO_UID).get());
+  await assertSucceeds(
+    coDb.collection("adminProfiles").doc(CO_UID).update({
+      displayName: "سارة محمد",
+      phone: "+201099887766",
+      email: CO_EMAIL,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Co-admin cannot list all adminProfiles, cannot write Owner's profile, and cannot delete
+  await assertFails(coDb.collection("adminProfiles").get());
+  await assertFails(
+    coDb.collection("adminProfiles").doc(ADMIN_UID).set({
+      userId: ADMIN_UID,
+      displayName: "مخترق",
+      phone: "+201011112222",
+      updatedAt: now,
+    })
+  );
+  await assertFails(coDb.collection("adminProfiles").doc(CO_UID).delete());
+
+  // Primary Owner creates own adminProfile, reads & lists all adminProfiles
+  await assertSucceeds(
+    ownerDb.collection("adminProfiles").doc(ADMIN_UID).set({
+      userId: ADMIN_UID,
+      displayName: "محمد عماد",
+      phone: "+201000001111",
+      email: ADMIN_EMAIL,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(ownerDb.collection("adminProfiles").doc(CO_UID).get());
+  await assertSucceeds(ownerDb.collection("adminProfiles").get());
+
+  // Co-admin cannot read Owner's adminProfile
+  await assertFails(coDb.collection("adminProfiles").doc(ADMIN_UID).get());
+
+  // Owner removes co-admin completely (admins + adminProfiles + adminRequests)
+  await assertSucceeds(
+    coDb.collection("adminRequests").doc(CO_UID).set({
+      userId: CO_UID,
+      email: CO_EMAIL,
+      displayName: "سارة أحمد",
+      phone: "+201012345678",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(ownerDb.collection("admins").doc(CO_EMAIL).delete());
+  await assertSucceeds(ownerDb.collection("adminProfiles").doc(CO_UID).delete());
+  await assertSucceeds(ownerDb.collection("adminRequests").doc(CO_UID).delete());
+  const deletedProfile = await ownerDb.collection("adminProfiles").doc(CO_UID).get();
+  if (deletedProfile.exists) {
+    throw new Error("Expected removed admin profile to be deleted");
+  }
+});

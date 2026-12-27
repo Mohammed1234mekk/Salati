@@ -133,6 +133,7 @@ fun OwnerMonitoringPanel(
     onRejectRequest: (AdminRequestDoc) -> Unit,
     onToggleAdminSuspended: (email: String, suspended: Boolean, requestUserId: String?) -> Unit,
     onRevokeAdmin: (email: String, reassignToUid: String?, reassignToName: String?) -> Unit = { _, _, _ -> },
+    onDeleteRequest: (AdminRequestDoc) -> Unit = {},
     loadOpenThreadsCount: suspend (String?) -> Int = { 0 },
     passwordResetRequests: List<PasswordResetRequestDoc> = emptyList(),
     securityAuditLogs: List<SecurityAuditLogDoc> = emptyList(),
@@ -591,6 +592,19 @@ fun OwnerMonitoringPanel(
                                     },
                                     onReactivate = {
                                         onToggleAdminSuspended(req.email, false, req.userId)
+                                    },
+                                    onDelete = {
+                                        if (req.status.equals("APPROVED", ignoreCase = true) ||
+                                            req.status.equals("SUSPENDED", ignoreCase = true)
+                                        ) {
+                                            revokeCandidate = AdminRevokeCandidate(
+                                                email = req.email,
+                                                displayName = req.displayName.ifBlank { req.email.substringBefore("@") },
+                                                uid = req.userId
+                                            )
+                                        } else {
+                                            onDeleteRequest(req)
+                                        }
                                     }
                                 )
                             }
@@ -1100,7 +1114,8 @@ private fun ApprovalRequestCard(
     onApprove: () -> Unit,
     onReject: () -> Unit,
     onSuspend: () -> Unit,
-    onReactivate: () -> Unit
+    onReactivate: () -> Unit,
+    onDelete: () -> Unit = {}
 ) {
     val status = req.status.uppercase()
     val (statusLabel, statusColor) = when (status) {
@@ -1196,33 +1211,81 @@ private fun ApprovalRequestCard(
                             }
                         }
                     }
-                    "APPROVED" -> OutlinedButton(
-                        onClick = onSuspend,
-                        enabled = !isBusy,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("monitor_suspend_${req.userId}")
-                    ) {
-                        Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("إيقاف الحساب", color = MaterialTheme.colorScheme.error)
+                    "APPROVED" -> {
+                        OutlinedButton(
+                            onClick = onSuspend,
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("monitor_suspend_${req.userId}")
+                        ) {
+                            Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("إيقاف مؤقت", color = MaterialTheme.colorScheme.error, maxLines = 1)
+                        }
+                        Button(
+                            onClick = onDelete,
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("monitor_delete_${req.userId}")
+                        ) {
+                            Icon(Icons.Filled.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("إزالة الأدمن", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
                     }
-                    "SUSPENDED" -> Button(
-                        onClick = onReactivate,
-                        enabled = !isBusy,
-                        colors = ButtonDefaults.buttonColors(containerColor = SuccessJade),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("monitor_reactivate_${req.userId}")
-                    ) {
-                        Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("إعادة تفعيل الحساب", fontWeight = FontWeight.Bold)
+                    "SUSPENDED" -> {
+                        Button(
+                            onClick = onReactivate,
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = SuccessJade),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("monitor_reactivate_${req.userId}")
+                        ) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("إعادة تفعيل", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onDelete,
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("monitor_delete_${req.userId}")
+                        ) {
+                            Icon(Icons.Filled.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("إزالة نهائية", maxLines = 1)
+                        }
                     }
+                }
+            }
+            if (status == "PENDING" || status == "REJECTED") {
+                OutlinedButton(
+                    onClick = onDelete,
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("monitor_delete_${req.userId}")
+                ) {
+                    Icon(Icons.Filled.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("حذف الطلب", maxLines = 1)
                 }
             }
         }

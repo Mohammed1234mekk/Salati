@@ -83,7 +83,6 @@ fun OwnerAdminEmailsPanel(
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingDoc by remember { mutableStateOf<AdminMemberDoc?>(null) }
-    var deletingDoc by remember { mutableStateOf<AdminMemberDoc?>(null) }
 
     val dateFormatter = remember {
         SimpleDateFormat("yyyy/MM/dd · h:mm a", Locale("ar"))
@@ -383,34 +382,6 @@ fun OwnerAdminEmailsPanel(
                 val old = target.email
                 editingDoc = null
                 onEditEmail(old, email, name, phone)
-            }
-        )
-    }
-
-    deletingDoc?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deletingDoc = null },
-            title = { Text("حذف البريد الإلكتروني المعتمد؟", fontWeight = FontWeight.Bold) },
-            text = {
-                Text("سيتم حذف (${target.email}) من القائمة المعتمدة وسحب صلاحية الدخول إلى لوحة الإدارة فوراً حتى لو كانت جلسته مفتوحة حالياً.")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val email = target.email
-                        deletingDoc = null
-                        onDeleteEmail(email)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.testTag("confirm_delete_approved_email_button")
-                ) {
-                    Text("حذف وسحب الصلاحية")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingDoc = null }) {
-                    Text("إلغاء")
-                }
             }
         )
     }

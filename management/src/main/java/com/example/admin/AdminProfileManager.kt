@@ -85,13 +85,34 @@ data class AdminProfile(
 class AdminProfileManager(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun load(): AdminProfile = AdminProfile(
+    private fun key(base: String, uid: String?): String =
+        if (!uid.isNullOrBlank()) "${base}_$uid" else base
+
+    fun load(uid: String? = null): AdminProfile {
+        val kName = key(KEY_NAME, uid)
+        val kPhone = key(KEY_PHONE, uid)
+        val kUpdated = key(KEY_UPDATED_AT, uid)
+        val name = prefs.getString(kName, "").orEmpty()
+        val phone = prefs.getString(kPhone, "").orEmpty()
+        val updated = prefs.getLong(kUpdated, 0L)
+        return AdminProfile(
+            fullName = name,
+            phoneE164 = phone,
+            updatedAtMillis = updated
+        )
+    }
+
+    /**
+     * Reads legacy un-keyed profile saved before multi-account keying so existing installs
+     * can migrate once when no uid-keyed or cloud profile is available yet.
+     */
+    fun loadLegacyFallback(): AdminProfile = AdminProfile(
         fullName = prefs.getString(KEY_NAME, "").orEmpty(),
         phoneE164 = prefs.getString(KEY_PHONE, "").orEmpty(),
         updatedAtMillis = prefs.getLong(KEY_UPDATED_AT, 0L)
     )
 
-    fun saveProfile(fullName: String, rawPhone: String): Result<AdminProfile> {
+    fun saveProfile(fullName: String, rawPhone: String, uid: String? = null): Result<AdminProfile> {
         val cleanName = fullName.trim().take(80)
         val normalized = normalizePhoneE164(rawPhone)
         when {
@@ -108,9 +129,9 @@ class AdminProfileManager(context: Context) {
             updatedAtMillis = System.currentTimeMillis()
         )
         prefs.edit()
-            .putString(KEY_NAME, profile.fullName)
-            .putString(KEY_PHONE, profile.phoneE164)
-            .putLong(KEY_UPDATED_AT, profile.updatedAtMillis)
+            .putString(key(KEY_NAME, uid), profile.fullName)
+            .putString(key(KEY_PHONE, uid), profile.phoneE164)
+            .putLong(key(KEY_UPDATED_AT, uid), profile.updatedAtMillis)
             .apply()
         return Result.success(profile)
     }
@@ -144,13 +165,21 @@ class AdminProfileManager(context: Context) {
 @Composable
 fun AdminMandatoryProfileScreen(
     profileManager: AdminProfileManager,
+    uid: String? = null,
+    initialProfile: AdminProfile? = null,
     allowCancel: Boolean = false,
     onCancel: () -> Unit = {},
+    onSaveToCloud: (suspend (AdminProfile) -> Result<Unit>)? = null,
     onCompleted: (AdminProfile) -> Unit
 ) {
-    val initial = remember { profileManager.load() }
-    var fullName by rememberSaveable { mutableStateOf(initial.fullName) }
-    var phoneInput by rememberSaveable { mutableStateOf(initial.phoneE164) }
+    val scope = rememberCoroutineScope()
+    val initial = remember(uid, initialProfile) {
+        initialProfile?.takeIf { it.fullName.isNotBlank() || it.phoneE164.isNotBlank() }
+            ?: profileManager.load(uid)
+    }
+    var fullName by rememberSaveable(uid, initial.fullName) { mutableStateOf(initial.fullName) }
+    var phoneInput by rememberSaveable(uid, initial.phoneE164) { mutableStateOf(initial.phoneE164) }
+    var isSaving by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     if (allowCancel) {
@@ -258,10 +287,22 @@ fun AdminMandatoryProfileScreen(
 
                     Button(
                         onClick = {
-                            profileManager.saveProfile(fullName, phoneInput)
-                                .onSuccess { onCompleted(it) }
+                            if (isSaving) return@Button
+                            profileManager.saveProfile(fullName, phoneInput, uid)
+                                .onSuccess { saved ->
+                                    isSaving = true
+                                    errorMsg = null
+                                    scope.launch {
+                                        if (onSaveToCloud != null) {
+                                            runCatching { onSaveToCloud(saved) }
+                                        }
+                                        isSaving = false
+                                        onCompleted(saved)
+                                    }
+                                }
                                 .onFailure { errorMsg = it.localizedMessage }
                         },
+                        enabled = !isSaving,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary
                         ),
@@ -271,7 +312,15 @@ fun AdminMandatoryProfileScreen(
                             .height(50.dp)
                             .testTag("admin_profile_save_button")
                     ) {
-                        Text("حفظ والمتابعة", fontWeight = FontWeight.Bold)
+                        if (isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text("حفظ والمتابعة", fontWeight = FontWeight.Bold)
+                        }
                     }
 
                     if (allowCancel) {
@@ -303,10 +352,11 @@ fun AdminWaitlistRequestScreen(
     profileManager: AdminProfileManager,
     signedEmail: String,
     existingRequest: AdminRequestDoc?,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    uid: String? = null
 ) {
     val scope = rememberCoroutineScope()
-    val saved = remember { profileManager.load() }
+    val saved = remember(uid) { profileManager.load(uid) }
     var fullName by rememberSaveable(existingRequest?.displayName) {
         mutableStateOf(existingRequest?.displayName?.ifBlank { saved.fullName } ?: saved.fullName)
     }
@@ -576,7 +626,7 @@ fun AdminWaitlistRequestScreen(
                                         errorMsg = null
                                         scope.launch {
                                             if (finalPhone.isNotBlank()) {
-                                                profileManager.saveProfile(fullName, finalPhone)
+                                                profileManager.saveProfile(fullName, finalPhone, uid)
                                             }
                                             repository.submitAdminRequest(fullName, finalPhone)
                                                 .onSuccess { isEditing = false }

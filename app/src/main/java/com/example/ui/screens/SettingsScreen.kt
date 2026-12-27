@@ -1224,7 +1224,7 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("app_version_footer")
                             ) {
                                 Text(
-                                    text = "v${BuildConfig.VERSION_NAME}",
+                                    text = BuildConfig.VERSION_NAME,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
