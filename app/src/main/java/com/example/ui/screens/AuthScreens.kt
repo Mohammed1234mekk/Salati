@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,8 +57,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,8 +75,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.credentials.CreatePasswordRequest
 import androidx.credentials.CredentialManager
+import androidx.credentials.exceptions.CreateCredentialException
 import com.example.auth.GitHubLogoVector
+import com.example.auth.GoogleLogoVector
 import com.example.auth.checkPendingGitHubAuthResult
 import com.example.auth.onGitHubSignInClicked
 import com.example.auth.onGoogleSignInClicked
@@ -84,6 +95,7 @@ import com.example.data.SupportChatRepository
 import com.example.ui.theme.SuccessJade
 import com.example.ui.theme.WarmGoldGlow
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
@@ -116,6 +128,7 @@ fun SalatiAuthCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val autofillManager = LocalAutofillManager.current
     val scope = rememberCoroutineScope()
 
     var mode by rememberSaveable { mutableStateOf(initialMode) }
@@ -325,6 +338,7 @@ fun SalatiAuthCard(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { contentType = ContentType.PersonFullName }
                         .testTag("auth_name_input")
                 )
             }
@@ -353,6 +367,7 @@ fun SalatiAuthCard(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .semantics { contentType = ContentType.EmailAddress + ContentType.Username }
                     .testTag("auth_email_input")
             )
 
@@ -389,6 +404,9 @@ fun SalatiAuthCard(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics {
+                            contentType = if (showSignupDetails) ContentType.NewPassword else ContentType.Password
+                        }
                         .testTag("auth_password_input")
                 )
             }
@@ -414,6 +432,7 @@ fun SalatiAuthCard(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { contentType = ContentType.NewPassword }
                         .testTag("auth_confirm_password_input")
                 )
             }
@@ -490,8 +509,19 @@ fun SalatiAuthCard(
                     scope.launch {
                         when (mode) {
                             AuthMode.SIGN_IN -> {
-                                signInWithEmail(email, password, isEnglish)
-                                    .onSuccess { onAuthSuccess(AuthMode.SIGN_IN) }
+                                val submittedEmail = email.trim()
+                                val submittedPassword = password
+                                signInWithEmail(submittedEmail, submittedPassword, isEnglish)
+                                    .onSuccess {
+                                        autofillManager?.commit()
+                                        promptSavePasswordWithGoogle(
+                                            context = context,
+                                            credentialManager = credentialManager,
+                                            email = submittedEmail,
+                                            password = submittedPassword
+                                        )
+                                        onAuthSuccess(AuthMode.SIGN_IN)
+                                    }
                                     .onFailure { errorMsg = it.localizedMessage }
                             }
                             AuthMode.SIGN_UP -> {
@@ -524,8 +554,17 @@ fun SalatiAuthCard(
                                             .onFailure { errorMsg = it.localizedMessage }
                                     }
                                 } else {
-                                    signUpWithEmail(context, fullName, email, password, confirmPassword, isEnglish)
+                                    val submittedEmail = email.trim()
+                                    val submittedPassword = password
+                                    signUpWithEmail(context, fullName, submittedEmail, submittedPassword, confirmPassword, isEnglish)
                                         .onSuccess {
+                                            autofillManager?.commit()
+                                            promptSavePasswordWithGoogle(
+                                                context = context,
+                                                credentialManager = credentialManager,
+                                                email = submittedEmail,
+                                                password = submittedPassword
+                                            )
                                             infoMsg = if (isAdminApp && isRequestAccessMode) {
                                                 t(
                                                     "تم إنشاء الحساب وإرسال رابط تأكيد البريد. بعد التأكيد ستتمكن من إرسال طلب الصلاحية للمالك.",
@@ -704,8 +743,14 @@ fun SalatiAuthCard(
                             modifier = Modifier.size(20.dp)
                         )
                     } else {
+                        Image(
+                            imageVector = GoogleLogoVector,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            text = t("المتابعة بحساب Google", "Continue with Google"),
+                            text = "Google",
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -751,7 +796,7 @@ fun SalatiAuthCard(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = t("المتابعة بحساب GitHub", "Continue with GitHub"),
+                            text = "GitHub",
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -792,6 +837,33 @@ fun SalatiAuthCard(
                 }
             }
         }
+    }
+}
+
+private tailrec fun Context.findActivityOrNull(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivityOrNull()
+    else -> null
+}
+
+private suspend fun promptSavePasswordWithGoogle(
+    context: Context,
+    credentialManager: CredentialManager,
+    email: String,
+    password: String
+) {
+    val cleanEmail = email.trim()
+    if (cleanEmail.isEmpty() || password.isEmpty()) return
+    val hostContext = context.findActivityOrNull() ?: context
+    try {
+        val request = CreatePasswordRequest(id = cleanEmail, password = password)
+        credentialManager.createCredential(context = hostContext, request = request)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: CreateCredentialException) {
+        // User declined or dismissed the Save Password prompt, or no provider is available.
+    } catch (_: Exception) {
+        // Non-fatal: never block authentication completion.
     }
 }
 

@@ -101,6 +101,19 @@ data class SupportMessageDoc(
 
 @Keep
 @IgnoreExtraProperties
+data class SupportBlockDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userEmail: String = "",
+    val reason: String = "",
+    val blockedByUid: String = "",
+    val blockedByName: String = "",
+    val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class AdminMemberDoc(
     @DocumentId val id: String = "",
     val email: String = "",
@@ -285,6 +298,16 @@ class SupportChatRepository(
         return try {
             val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
             val uid = user.uid
+            val isBlockedNow = try {
+                db.collection("supportBlocks").document(uid).get(Source.SERVER).await().exists()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (isBlockedNow) {
+                throw IllegalStateException("تم حظرك من إرسال رسائل إلى الدعم الفني فقط. باقي مميزات التطبيق تعمل بشكل طبيعي.")
+            }
             val safeText = sanitizeSupportText(text)
             val safeKind = mediaKind.takeIf { it in listOf("NONE", "IMAGE", "VIDEO") } ?: "NONE"
             require(safeText.isNotEmpty() || safeKind != "NONE") { "لا يمكن إرسال رسالة فارغة" }
@@ -559,6 +582,107 @@ class SupportChatRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun observeUserSupportBlock(userId: String): Flow<SupportBlockDoc?> = flow {
+        val cleanId = userId.trim()
+        if (cleanId.isEmpty()) {
+            emit(null)
+            return@flow
+        }
+        emitAll(
+            db.collection("supportBlocks")
+                .document(cleanId)
+                .snapshots()
+                .map { doc ->
+                    if (!doc.exists()) null
+                    else doc.toObject(
+                        SupportBlockDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    emit(null)
+                }
+        )
+    }
+
+    fun observeAllSupportBlocks(): Flow<Map<String, SupportBlockDoc>> = flow {
+        requireUserId()
+        emitAll(
+            db.collection("supportBlocks")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val item = doc.toObject(
+                            SupportBlockDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ) ?: return@mapNotNull null
+                        val key = item.userId.ifBlank { doc.id }
+                        key to item
+                    }.toMap()
+                }
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    emit(emptyMap())
+                }
+        )
+    }
+
+    suspend fun blockUserFromSupport(
+        userId: String,
+        userName: String,
+        userEmail: String,
+        reason: String = "",
+        adminName: String = ""
+    ): Result<Unit> {
+        val cleanUserId = userId.trim()
+        val path = "supportBlocks/$cleanUserId"
+        return try {
+            val admin = auth.currentUser ?: throw IllegalStateException("تسجيل دخول الإدارة مطلوب")
+            require(cleanUserId.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$"))) { "معرّف المستخدم غير صالح" }
+            val safeUserName = userName.trim().take(100).ifBlank { "مستخدم صلاتي" }
+            val safeUserEmail = userEmail.trim().take(160)
+            val safeReason = reason.trim().take(300)
+            val safeAdminName = adminName.trim().ifBlank {
+                admin.displayName?.trim().orEmpty().ifBlank { "إدارة صلاتي" }
+            }.take(100)
+            val payload = mutableMapOf<String, Any>(
+                "userId" to cleanUserId,
+                "userName" to safeUserName,
+                "userEmail" to safeUserEmail,
+                "blockedByUid" to admin.uid,
+                "blockedByName" to safeAdminName,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (safeReason.isNotEmpty()) {
+                payload["reason"] = safeReason
+            }
+            db.collection("supportBlocks").document(cleanUserId).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unblockUserFromSupport(userId: String): Result<Unit> {
+        val cleanUserId = userId.trim()
+        val path = "supportBlocks/$cleanUserId"
+        return try {
+            requireUserId()
+            require(cleanUserId.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$"))) { "معرّف المستخدم غير صالح" }
+            db.collection("supportBlocks").document(cleanUserId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

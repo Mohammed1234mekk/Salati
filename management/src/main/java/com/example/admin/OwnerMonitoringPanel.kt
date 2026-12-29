@@ -79,6 +79,9 @@ import com.example.data.PresenceDoc
 import com.example.data.PresenceMonitoringRepository
 import com.example.data.SecurityAuditLogDoc
 import com.example.data.UserDirectoryDoc
+import com.example.ui.theme.AdminBronze
+import com.example.ui.theme.ManagerSilver
+import com.example.ui.theme.OwnerGold
 import com.example.ui.theme.SuccessJade
 import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.WarmGoldGlow
@@ -1083,10 +1086,10 @@ private fun AdminPresenceCard(
                         else -> "مشرف"
                     }
                     val badgeColor = when {
-                        item.isPrimaryOwner -> WarmGoldGlow
+                        item.isPrimaryOwner -> OwnerGold
                         item.suspended -> MaterialTheme.colorScheme.error
-                        item.role == AdminMemberDoc.ROLE_MANAGER -> WarmGoldGlow
-                        else -> VerifiedBlue
+                        item.role == AdminMemberDoc.ROLE_MANAGER -> ManagerSilver
+                        else -> AdminBronze
                     }
                     Surface(
                         color = badgeColor.copy(alpha = 0.16f),
@@ -1261,7 +1264,7 @@ private fun ApprovalRequestCard(
                                     .height(48.dp)
                                     .testTag("monitor_approve_manager_${req.userId}")
                             ) {
-                                Text("قبول مدير", color = WarmGoldGlow, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text("قبول مدير", color = ManagerSilver, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                         } else {
                             Button(
@@ -1315,7 +1318,7 @@ private fun ApprovalRequestCard(
                                 .height(48.dp)
                                 .testTag("monitor_approve_manager_${req.userId}")
                         ) {
-                            Text("قبول مدير", color = WarmGoldGlow, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text("قبول مدير", color = ManagerSilver, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
                     "APPROVED" -> if (isPrimaryOwner) {

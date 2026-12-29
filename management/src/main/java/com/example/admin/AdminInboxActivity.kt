@@ -43,6 +43,8 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Backspace
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -76,12 +78,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -130,6 +135,7 @@ import com.example.data.PasswordResetApprovalRepository
 import com.example.data.PasswordResetRequestDoc
 import com.example.data.SecurityAuditLogDoc
 import com.example.data.ServerConfigRepository
+import com.example.data.SupportBlockDoc
 import com.example.data.SupportChatRepository
 import com.example.data.SupportMessageDoc
 import com.example.data.SupportThreadDoc
@@ -198,9 +204,6 @@ private fun AdminInboxRoot() {
     val profileManager = remember(context) { AdminProfileManager(context) }
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val repository = remember(context) { runCatching { SupportChatRepository(context) }.getOrNull() }
-    val versionConfigRepo = remember(context) { runCatching { ServerConfigRepository(context) }.getOrNull() }
-    var serverVersionConfig by remember { mutableStateOf(com.example.data.ServerConfigDoc()) }
-    var isRecheckingVersion by remember { mutableStateOf(false) }
 
     var currentUser by remember {
         mutableStateOf<FirebaseUser?>(runCatching { Firebase.auth.currentUser }.getOrNull())
@@ -248,12 +251,6 @@ private fun AdminInboxRoot() {
         }
         auth?.addAuthStateListener(listener)
         onDispose { auth?.removeAuthStateListener(listener) }
-    }
-
-    LaunchedEffect(versionConfigRepo) {
-        versionConfigRepo?.observeConfig()
-            ?.catch { }
-            ?.collect { cfg -> serverVersionConfig = cfg }
     }
 
     // Authoritative server-side verification: reloads profile, refreshes ID token custom claims,
@@ -381,156 +378,6 @@ private fun AdminInboxRoot() {
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        if (com.example.data.VersionComparator.isOutdated(
-                currentVersionName = com.example.BuildConfig.VERSION_NAME,
-                currentVersionCode = com.example.BuildConfig.VERSION_CODE,
-                minVersionName = serverVersionConfig.minManagementVersionName,
-                minVersionCode = serverVersionConfig.minManagementVersionCode
-            )
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 24.dp, vertical = 32.dp)
-                    .testTag("admin_force_update_overlay"),
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 4.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 460.dp)
-                        .border(1.dp, WarmGoldGlow.copy(alpha = 0.6f), RoundedCornerShape(28.dp))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = WarmGoldGlow.copy(alpha = 0.16f),
-                            modifier = Modifier.size(76.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.SystemUpdate,
-                                    contentDescription = "يلزم تحديث تطبيق الإدارة",
-                                    tint = WarmGoldGlow,
-                                    modifier = Modifier.size(38.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "تحديث جديد",
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            text = serverVersionConfig.forceUpdateMessage.ifBlank {
-                                "يتوفر تحديث جديد من إدارة صلاتي. إصدارك الحالي (${com.example.BuildConfig.VERSION_NAME}) قديم، يرجى تثبيت أحدث إصدار للمتابعة."
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        val updateUrl = serverVersionConfig.forceUpdateUrl.trim().takeIf { it.startsWith("https://") }
-                        if (!updateUrl.isNullOrBlank()) {
-                            Surface(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(
-                                            android.content.Intent(
-                                                android.content.Intent.ACTION_VIEW,
-                                                android.net.Uri.parse(updateUrl)
-                                            )
-                                        )
-                                    }
-                                },
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        0.8.dp,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-                                        RoundedCornerShape(14.dp)
-                                    )
-                                    .testTag("admin_force_update_visible_link_card")
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = "رابط التحديث:",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = updateUrl,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
-                                    )
-                                }
-                            }
-                            Button(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(
-                                            android.content.Intent(
-                                                android.content.Intent.ACTION_VIEW,
-                                                android.net.Uri.parse(updateUrl)
-                                            )
-                                        )
-                                    }
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("admin_force_update_now_button")
-                            ) {
-                                Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("تحديث الآن", fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                if (!isRecheckingVersion && versionConfigRepo != null) {
-                                    isRecheckingVersion = true
-                                    scope.launch {
-                                        versionConfigRepo.fetchConfigFromServer().onSuccess { fresh ->
-                                            serverVersionConfig = fresh
-                                        }
-                                        isRecheckingVersion = false
-                                    }
-                                }
-                            },
-                            enabled = !isRecheckingVersion,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("admin_force_update_retry_button")
-                        ) {
-                            if (isRecheckingVersion) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text("إعادة التحقق", fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                }
-            }
-            return@Surface
-        }
         com.example.auth.PendingAccountLinkDialogHost(
             isEnglish = false,
             onLinked = { adminCheckNonce++ }
@@ -585,18 +432,84 @@ private fun AdminInboxRoot() {
                             textAlign = TextAlign.Center
                         )
                     } else {
-                        SalatiAuthCard(
-                            credentialManager = credentialManager,
-                            isAdminApp = true,
-                            isEnglish = false,
-                            onAuthSuccess = { adminCheckNonce++ },
-                            onPasswordResetStatusChanged = { ctx, status ->
-                                AdminApprovalNotifications.notifyAdminPasswordResetStatus(ctx, status)
-                            },
-                            cachedAdminNameProvider = { ctx ->
-                                AdminProfileManager(ctx).load().fullName
+                        var showAdminAuthForm by rememberSaveable { mutableStateOf(false) }
+                        if (!showAdminAuthForm) {
+                            Card(
+                                shape = RoundedCornerShape(26.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = 420.dp)
+                                    .border(1.dp, WarmGoldGlow.copy(alpha = 0.35f), RoundedCornerShape(26.dp))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(28.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.size(72.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AdminPanelSettings,
+                                                contentDescription = null,
+                                                tint = WarmGoldGlow,
+                                                modifier = Modifier.size(38.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "إدارة صلاتي",
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "تطبيق مستقل خاص بإدارة تطبيق صلاتي لاستقبال رسائل تواصل معنا والرد عليها مباشرة.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Button(
+                                        onClick = { showAdminAuthForm = true },
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(50.dp)
+                                            .testTag("admin_open_sign_in_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Login,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "تسجيل الدخول",
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
-                        )
+                        } else {
+                            SalatiAuthCard(
+                                credentialManager = credentialManager,
+                                isAdminApp = true,
+                                isEnglish = false,
+                                showCloseButton = true,
+                                onClose = { showAdminAuthForm = false },
+                                onAuthSuccess = { adminCheckNonce++ },
+                                onPasswordResetStatusChanged = { ctx, status ->
+                                    AdminApprovalNotifications.notifyAdminPasswordResetStatus(ctx, status)
+                                },
+                                cachedAdminNameProvider = { ctx ->
+                                    AdminProfileManager(ctx).load().fullName
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1369,9 +1282,19 @@ private fun AdminInboxMainScreen(
     var threadToDelete by remember { mutableStateOf<SupportThreadDoc?>(null) }
     var bulkDeleteMode by remember { mutableStateOf<String?>(null) }
     var isDeletingConversation by remember { mutableStateOf(false) }
+    var blockedSupportUsers by remember { mutableStateOf<Map<String, SupportBlockDoc>>(emptyMap()) }
+    var threadToToggleBlock by remember { mutableStateOf<SupportThreadDoc?>(null) }
+    var blockReasonInput by remember { mutableStateOf("") }
+    var isUpdatingBlock by remember { mutableStateOf(false) }
     var previewBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
     val listState = rememberLazyListState()
+
+    LaunchedEffect(Unit) {
+        repository.observeAllSupportBlocks()
+            .catch { }
+            .collect { blockedSupportUsers = it }
+    }
 
     LaunchedEffect(Unit) {
         repository.observeAllThreads()
@@ -1569,7 +1492,9 @@ private fun AdminInboxMainScreen(
                         val activeName = formatThreadDisplayName(cur)
                         val isWaiting = !cur.isClosed() && (cur.hasUnreadForAdmin ||
                             messages.lastOrNull()?.senderRole == "USER")
+                        val isActiveUserBlocked = blockedSupportUsers.containsKey(cur.userId)
                         val subtitle = when {
+                            isActiveUserBlocked -> "محظور من الدعم · ${cur.userEmail.ifBlank { cur.userPhone }}"
                             cur.isClosed() -> "محادثة منتهية · ${cur.userEmail.ifBlank { cur.userPhone }}"
                             isWaiting -> "بانتظار ردك الآن · ${cur.userEmail.ifBlank { cur.userPhone }}"
                             cur.assignedAdminName.isNotBlank() -> "المسؤول: ${cur.assignedAdminName}"
@@ -1597,7 +1522,7 @@ private fun AdminInboxMainScreen(
                                     text = subtitle,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = when {
-                                        cur.isClosed() -> MaterialTheme.colorScheme.error
+                                        isActiveUserBlocked || cur.isClosed() -> MaterialTheme.colorScheme.error
                                         isWaiting -> WarmGoldGlow
                                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     },
@@ -1626,7 +1551,25 @@ private fun AdminInboxMainScreen(
                 },
                 actions = {
                     if (activeThread != null) {
-                        if (!activeThread!!.isClosed()) {
+                        val curActive = activeThread!!
+                        val isActiveBlocked = blockedSupportUsers.containsKey(curActive.userId)
+                        if (hasManagementPrivileges && curActive.userId.isNotBlank()) {
+                            IconButton(
+                                onClick = {
+                                    blockReasonInput = blockedSupportUsers[curActive.userId]?.reason.orEmpty()
+                                    threadToToggleBlock = curActive
+                                },
+                                enabled = !isUpdatingBlock && !isDeletingConversation,
+                                modifier = Modifier.testTag("admin_toggle_support_block_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isActiveBlocked) Icons.Filled.CheckCircle else Icons.Filled.Block,
+                                    contentDescription = if (isActiveBlocked) "إلغاء حظر المستخدم من الدعم" else "حظر المستخدم من الدعم الفني",
+                                    tint = if (isActiveBlocked) SuccessJade else MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        if (!curActive.isClosed()) {
                             TextButton(
                                 onClick = { showEndConversationDialog = true },
                                 enabled = !isEndingConversation && !isDeletingConversation,
@@ -1640,7 +1583,7 @@ private fun AdminInboxMainScreen(
                             }
                         }
                         IconButton(
-                            onClick = { threadToDelete = activeThread },
+                            onClick = { threadToDelete = curActive },
                             enabled = !isDeletingConversation,
                             modifier = Modifier.testTag("admin_delete_active_conversation_button")
                         ) {
@@ -1888,41 +1831,57 @@ private fun AdminInboxMainScreen(
                     }
                 }
 
-                // Instant real-time incoming message alert banner
+                // Instant real-time incoming message alert banner (swipe left or right to dismiss)
                 liveIncomingThread?.let { fresh ->
-                    Surface(
-                        color = WarmGoldGlow.copy(alpha = 0.2f),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .border(1.dp, WarmGoldGlow.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
-                            .clickable {
-                                activeThread = fresh
+                    val bannerKey = "${fresh.id}_${fresh.updatedAt?.toDate()?.time ?: 0L}"
+                    key(bannerKey) {
+                        val dismissState = rememberSwipeToDismissBoxState()
+                        LaunchedEffect(dismissState.currentValue) {
+                            if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
                                 liveIncomingThread = null
                             }
-                            .testTag("admin_live_incoming_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        }
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            enableDismissFromStartToEnd = true,
+                            enableDismissFromEndToStart = true,
+                            backgroundContent = {}
                         ) {
-                            Icon(Icons.Filled.MarkEmailUnread, contentDescription = null, tint = WarmGoldGlow, modifier = Modifier.size(20.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "رسالة جديدة من ${fresh.userName.ifBlank { "مستخدم" }}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = fresh.lastMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            Surface(
+                                color = WarmGoldGlow.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .border(1.dp, WarmGoldGlow.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        activeThread = fresh
+                                        liveIncomingThread = null
+                                    }
+                                    .testTag("admin_live_incoming_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Filled.MarkEmailUnread, contentDescription = null, tint = WarmGoldGlow, modifier = Modifier.size(20.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "رسالة جديدة من ${fresh.userName.ifBlank { "مستخدم" }}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = fresh.lastMessage,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(onClick = { liveIncomingThread = null }) { Text("إخفاء") }
+                                }
                             }
-                            TextButton(onClick = { liveIncomingThread = null }) { Text("إخفاء") }
                         }
                     }
                 }
@@ -2399,13 +2358,48 @@ private fun AdminInboxMainScreen(
                                             }
                                         }
                                     }
-                                    if (thread.assignedAdminName.isNotBlank()) {
-                                        Text(
-                                            text = "المسؤول: ${thread.assignedAdminName}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontSize = 10.sp,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
+                                    val isUserBlocked = blockedSupportUsers.containsKey(thread.userId)
+                                    if (thread.assignedAdminName.isNotBlank() || isUserBlocked) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            if (isUserBlocked) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                                                    shape = RoundedCornerShape(50.dp),
+                                                    modifier = Modifier.testTag("admin_thread_blocked_badge_${thread.id}")
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Block,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                            modifier = Modifier.size(11.dp)
+                                                        )
+                                                        Text(
+                                                            text = "محظور من الدعم",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.error
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (thread.assignedAdminName.isNotBlank()) {
+                                                Text(
+                                                    text = "المسؤول: ${thread.assignedAdminName}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 IconButton(
@@ -2745,6 +2739,122 @@ private fun AdminInboxMainScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showEndConversationDialog = false }) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
+
+    if (hasManagementPrivileges && threadToToggleBlock != null) {
+        val target = threadToToggleBlock!!
+        val existingBlock = blockedSupportUsers[target.userId]
+        val isCurrentlyBlocked = existingBlock != null
+        val targetDisplayName = formatThreadDisplayName(target)
+        AlertDialog(
+            onDismissRequest = { if (!isUpdatingBlock) threadToToggleBlock = null },
+            icon = {
+                Icon(
+                    imageVector = if (isCurrentlyBlocked) Icons.Filled.CheckCircle else Icons.Filled.Block,
+                    contentDescription = null,
+                    tint = if (isCurrentlyBlocked) SuccessJade else MaterialTheme.colorScheme.error
+                )
+            },
+            title = {
+                Text(
+                    text = if (isCurrentlyBlocked) "إلغاء حظر المستخدم من الدعم؟" else "حظر المستخدم من الدعم الفني؟",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isCurrentlyBlocked) {
+                            "هل تريد السماح لـ $targetDisplayName بإرسال الرسائل إلى الدعم الفني مجدداً؟"
+                        } else {
+                            "سيُمنع $targetDisplayName من إرسال رسائل جديدة إلى الدعم الفني فقط. ستظل باقي مميزات تطبيق صلاتي تعمل لديه بشكل طبيعي."
+                        }
+                    )
+                    if (isCurrentlyBlocked && existingBlock?.reason?.isNotBlank() == true) {
+                        Text(
+                            text = "سبب الحظر السابق: ${existingBlock.reason}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (!isCurrentlyBlocked) {
+                        OutlinedTextField(
+                            value = blockReasonInput,
+                            onValueChange = { if (it.length <= 200) blockReasonInput = it },
+                            label = { Text("سبب الحظر (اختياري)") },
+                            singleLine = false,
+                            maxLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("support_block_reason_input")
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isUpdatingBlock = true
+                        scope.launch {
+                            val result = if (isCurrentlyBlocked) {
+                                repository.unblockUserFromSupport(target.userId)
+                            } else {
+                                repository.blockUserFromSupport(
+                                    userId = target.userId,
+                                    userName = targetDisplayName,
+                                    userEmail = target.userEmail,
+                                    reason = blockReasonInput,
+                                    adminName = adminProfile.fullName
+                                )
+                            }
+                            result.onSuccess {
+                                Toast.makeText(
+                                    context,
+                                    if (isCurrentlyBlocked) "تم إلغاء حظر المستخدم من الدعم الفني"
+                                    else "تم حظر المستخدم من إرسال رسائل إلى الدعم الفني فقط",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                threadToToggleBlock = null
+                                blockReasonInput = ""
+                            }.onFailure { err ->
+                                errorMsg = err.localizedMessage ?: "تعذّر تحديث حالة الحظر"
+                                Toast.makeText(
+                                    context,
+                                    "تعذّر تحديث حالة الحظر: ${err.localizedMessage ?: ""}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            isUpdatingBlock = false
+                        }
+                    },
+                    enabled = !isUpdatingBlock,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isCurrentlyBlocked) SuccessJade else MaterialTheme.colorScheme.error,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.testTag(
+                        if (isCurrentlyBlocked) "confirm_support_unblock_button" else "confirm_support_block_button"
+                    )
+                ) {
+                    if (isUpdatingBlock) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Text(if (isCurrentlyBlocked) "إلغاء الحظر" else "حظر من الدعم")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { threadToToggleBlock = null },
+                    enabled = !isUpdatingBlock
+                ) {
                     Text("إلغاء")
                 }
             }

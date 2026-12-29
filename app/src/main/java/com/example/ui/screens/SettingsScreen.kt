@@ -122,7 +122,9 @@ import androidx.compose.material.icons.filled.MyLocation
 import com.example.domain.model.PrayerType
 import com.example.domain.model.PresetCities
 import com.example.domain.model.ThemeMode
+import androidx.compose.ui.graphics.luminance
 import com.example.ui.components.VerifiedAdminRoleTag
+import com.example.ui.components.adminRoleAccentColor
 import com.example.ui.components.adminRoleDisplayLabel
 import com.example.domain.model.UserPreferences
 import com.example.service.AlarmScheduler
@@ -134,8 +136,10 @@ import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.displayName
 import com.example.ui.i18n.displaySubtitle
 import com.example.ui.i18n.tr
+import com.example.ui.theme.AdminBronzeTextLight
+import com.example.ui.theme.ManagerSilverTextLight
+import com.example.ui.theme.OwnerGoldTextLight
 import com.example.ui.theme.SuccessJade
-import com.example.ui.theme.VerifiedBlue
 import com.google.firebase.auth.FirebaseUser
 
 @Composable
@@ -433,127 +437,10 @@ fun SettingsScreen(
                                     .testTag("settings_email_auth_button")
                             ) {
                                 Text(
-                                    text = tr(
-                                        "تسجيل الدخول بالبريد الإلكتروني",
-                                        "Sign in with Email & Password"
-                                    ),
-                                    style = MaterialTheme.typography.labelLarge
+                                    text = tr("تسجيل الدخول", "Sign In"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
                                 )
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    authError = null
-                                    isSigningIn = true
-                                    onGoogleSignInClicked(
-                                        context = context,
-                                        credentialManager = credentialManager,
-                                        scope = scope,
-                                        onAuthSuccess = { isSigningIn = false },
-                                        onAuthError = { msg ->
-                                            isSigningIn = false
-                                            authError = msg
-                                        },
-                                        onAuthCancelled = { isSigningIn = false }
-                                    )
-                                },
-                                enabled = !isSigningIn,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("google_sign_in_button")
-                            ) {
-                                if (isSigningIn) {
-                                    CircularProgressIndicator(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                } else {
-                                    Text(
-                                        text = tr(
-                                            "المتابعة بحساب Google",
-                                            "Continue with Google"
-                                        ),
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                }
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    authError = null
-                                    isGitHubSigningIn = true
-                                    onGitHubSignInClicked(
-                                        context = context,
-                                        scope = scope,
-                                        isEnglish = lang == AppLanguage.ENGLISH,
-                                        onAuthSuccess = { isGitHubSigningIn = false },
-                                        onAuthError = { msg ->
-                                            isGitHubSigningIn = false
-                                            authError = msg
-                                        },
-                                        onAuthCancelled = { isGitHubSigningIn = false }
-                                    )
-                                },
-                                enabled = !isSigningIn && !isGitHubSigningIn,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("github_sign_in_button")
-                            ) {
-                                if (isGitHubSigningIn) {
-                                    CircularProgressIndicator(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = GitHubLogoVector,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = tr(
-                                            "المتابعة بحساب GitHub",
-                                            "Continue with GitHub"
-                                        ),
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        authError = null
-                                        authDialogMode = AuthMode.SIGN_UP
-                                        showAuthDialog = true
-                                    },
-                                    enabled = !isSigningIn,
-                                    modifier = Modifier.testTag("settings_open_signup_button")
-                                ) {
-                                    Text(tr("إنشاء حساب جديد", "Create account"))
-                                }
-                                TextButton(
-                                    onClick = {
-                                        authError = null
-                                        authDialogMode = AuthMode.FORGOT_PASSWORD
-                                        showAuthDialog = true
-                                    },
-                                    enabled = !isSigningIn,
-                                    modifier = Modifier.testTag("settings_open_forgot_button")
-                                ) {
-                                    Text(tr("نسيت كلمة المرور؟", "Forgot password?"))
-                                }
                             }
                         } else {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -609,12 +496,21 @@ fun SettingsScreen(
                                         }
                                     }
                                     if (isVerifiedAdmin) {
+                                        val normalizedRole = (verifiedAdminRole ?: "ADMIN").trim().uppercase()
                                         val roleTitle = adminRoleDisplayLabel(
-                                            verifiedAdminRole ?: "ADMIN",
+                                            normalizedRole,
                                             lang == AppLanguage.ENGLISH
                                         ) ?: tr("مشرف", "Admin")
+                                        val roleAccent = adminRoleAccentColor(normalizedRole)
+                                        val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+                                        val roleTextColor = when {
+                                            isLightSurface && normalizedRole == "OWNER" -> OwnerGoldTextLight
+                                            isLightSurface && normalizedRole == "MANAGER" -> ManagerSilverTextLight
+                                            isLightSurface -> AdminBronzeTextLight
+                                            else -> roleAccent
+                                        }
                                         Surface(
-                                            color = VerifiedBlue.copy(alpha = 0.14f),
+                                            color = roleAccent.copy(alpha = 0.16f),
                                             shape = RoundedCornerShape(50.dp),
                                             modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
                                         ) {
@@ -622,7 +518,7 @@ fun SettingsScreen(
                                                 text = tr("حساب موثّق · $roleTitle", "Verified · $roleTitle"),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = VerifiedBlue,
+                                                color = roleTextColor,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                             )
                                         }

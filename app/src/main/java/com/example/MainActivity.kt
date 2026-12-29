@@ -44,8 +44,15 @@ import androidx.compose.material.icons.filled.Mosque
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SupportAgent
@@ -67,24 +74,34 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -590,36 +607,85 @@ private fun MainScaffoldContent(
             .background(MaterialTheme.colorScheme.background)
     ) {
         val useRail = maxWidth >= 840.dp
+        val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
+        val containerWidthPx = constraints.maxWidth
+        val containerHeightPx = constraints.maxHeight
+        val fabSizeDp = 48.dp
+        val fabSizePx = with(density) { fabSizeDp.roundToPx() }
+        val edgeMarginPx = with(density) { 10.dp.roundToPx() }
+        val topInsetPx = WindowInsets.systemBars.getTop(density)
+        val bottomInsetPx = WindowInsets.systemBars.getBottom(density)
+        val leftInsetPx = WindowInsets.systemBars.getLeft(density, layoutDirection)
+        val rightInsetPx = WindowInsets.systemBars.getRight(density, layoutDirection)
+
+        val uiPrefs = remember(context) {
+            context.getSharedPreferences("salati_ui_prefs", android.content.Context.MODE_PRIVATE)
+        }
+        var measuredBottomBarHeightPx by remember { mutableIntStateOf(0) }
+        val fallbackBottomBarHeightPx = with(density) { if (useRail) 0 else 80.dp.roundToPx() + bottomInsetPx }
+        val effectiveBottomBarTopInsetPx = if (useRail) {
+            bottomInsetPx
+        } else {
+            maxOf(bottomInsetPx, measuredBottomBarHeightPx, fallbackBottomBarHeightPx)
+        }
+        val minXPx = (leftInsetPx + edgeMarginPx).toFloat()
+        val maxXPx = (containerWidthPx - rightInsetPx - fabSizePx - edgeMarginPx).coerceAtLeast(minXPx.roundToInt()).toFloat()
+        val minYPx = (topInsetPx + edgeMarginPx).toFloat()
+        val maxYPx = (containerHeightPx - effectiveBottomBarTopInsetPx - fabSizePx - edgeMarginPx).coerceAtLeast(minYPx.roundToInt()).toFloat()
+        val rangeXPx = (maxXPx - minXPx).coerceAtLeast(1f)
+        val rangeYPx = (maxYPx - minYPx).coerceAtLeast(1f)
+
+        val defaultFx = 1f
+        val defaultFy = 1f
+        var fabFracX by remember {
+            mutableFloatStateOf(
+                if (uiPrefs.contains("support_fab_fx")) uiPrefs.getFloat("support_fab_fx", defaultFx).coerceIn(0f, 1f)
+                else defaultFx
+            )
+        }
+        var fabFracY by remember {
+            mutableFloatStateOf(
+                if (uiPrefs.contains("support_fab_fy")) uiPrefs.getFloat("support_fab_fy", defaultFy).coerceIn(0f, 1f)
+                else defaultFy
+            )
+        }
+        val fabOffsetX = (minXPx + fabFracX.coerceIn(0f, 1f) * rangeXPx).roundToInt()
+        val fabOffsetY = (minYPx + fabFracY.coerceIn(0f, 1f) * rangeYPx).roundToInt()
 
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets.systemBars,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            floatingActionButton = {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .border(1.5.dp, WarmGoldGlow.copy(alpha = 0.85f), CircleShape)
-                        .clip(CircleShape)
-                        .clickable { showContactChat = true }
-                        .testTag("floating_contact_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.SupportAgent,
-                            contentDescription = tr("تواصل معنا", "Contact us"),
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(24.dp)
-                        )
+            snackbarHost = {
+                SnackbarHost(snackbarHostState) { data ->
+                    key(data) {
+                        val dismissState = rememberSwipeToDismissBoxState()
+                        LaunchedEffect(dismissState.currentValue) {
+                            if (dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
+                                data.dismiss()
+                            }
+                        }
+                        SwipeToDismissBox(
+                            state = dismissState,
+                            enableDismissFromStartToEnd = true,
+                            enableDismissFromEndToStart = true,
+                            backgroundContent = {},
+                            modifier = Modifier.testTag("swipeable_snackbar")
+                        ) {
+                            Snackbar(snackbarData = data)
+                        }
                     }
                 }
             },
             bottomBar = {
                 if (!useRail) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { size ->
+                                measuredBottomBarHeightPx = size.height
+                            }
+                    ) {
                         MiniAudioBar(
                             audioState = audioState,
                             onStop = viewModel::stopAudio
@@ -817,44 +883,56 @@ private fun MainScaffoldContent(
                 }
             }
         }
-    }
 
-    // Full-screen live Force Update enforcement driven by /appConfig/serverStatus (version name or legacy code)
-    val requiresForceUpdate = com.example.data.VersionComparator.isOutdated(
-        currentVersionName = BuildConfig.VERSION_NAME,
-        currentVersionCode = BuildConfig.VERSION_CODE,
-        minVersionName = serverConfig.minAppVersionName,
-        minVersionCode = serverConfig.minAppVersionCode
-    )
-    if (requiresForceUpdate) {
-        ForceUpdateOverlay(
-            message = serverConfig.forceUpdateMessage.ifBlank {
-                tr(
-                    "يتوفر تحديث جديد من صلاتي. إصدارك الحالي (${BuildConfig.VERSION_NAME}) قديم، يرجى التحديث إلى أحدث إصدار للمتابعة.",
-                    "A new update for Salati is available. Your current version (${BuildConfig.VERSION_NAME}) is outdated — please update to continue."
-                )
-            },
-            updateUrl = serverConfig.forceUpdateUrl.trim().takeIf { it.startsWith("https://") },
-            isChecking = isRecheckingMaintenance,
-            onUpdateClick = { url ->
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }
-            },
-            onRetry = {
-                if (!isRecheckingMaintenance && serverRepo != null) {
-                    isRecheckingMaintenance = true
-                    maintenanceScope.launch {
-                        serverRepo.fetchConfigFromServer().onSuccess { fresh ->
-                            serverConfig = fresh
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primary,
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .align(AbsoluteAlignment.TopLeft)
+                .absoluteOffset { IntOffset(fabOffsetX, fabOffsetY) }
+                .zIndex(10f)
+                .size(fabSizeDp)
+                .border(1.5.dp, WarmGoldGlow.copy(alpha = 0.85f), CircleShape)
+                .clip(CircleShape)
+                .pointerInput(minXPx, maxXPx, minYPx, maxYPx, rangeXPx, rangeYPx) {
+                    detectDragGestures(
+                        onDragEnd = {
+                            uiPrefs.edit()
+                                .putFloat("support_fab_fx", fabFracX)
+                                .putFloat("support_fab_fy", fabFracY)
+                                .apply()
+                        },
+                        onDragCancel = {
+                            uiPrefs.edit()
+                                .putFloat("support_fab_fx", fabFracX)
+                                .putFloat("support_fab_fy", fabFracY)
+                                .apply()
                         }
-                        isRecheckingMaintenance = false
+                    ) { change, dragAmount ->
+                        change.consume()
+                        val nextX = (minXPx + fabFracX * rangeXPx + dragAmount.x).coerceIn(minXPx, maxXPx)
+                        val nextY = (minYPx + fabFracY * rangeYPx + dragAmount.y).coerceIn(minYPx, maxYPx)
+                        fabFracX = ((nextX - minXPx) / rangeXPx).coerceIn(0f, 1f)
+                        fabFracY = ((nextY - minYPx) / rangeYPx).coerceIn(0f, 1f)
                     }
                 }
+                .clickable { showContactChat = true }
+                .testTag("floating_contact_button")
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Filled.SupportAgent,
+                    contentDescription = tr("تواصل معنا", "Contact us"),
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(24.dp)
+                )
             }
-        )
-    } else if (serverConfig.isGlobalMaintenanceActive() && !(isVerifiedAdmin && adminBypassMaintenance)) {
-        // Full-screen live Maintenance Mode enforcement applying to ALL versions
+        }
+    }
+
+    // Full-screen live Maintenance Mode enforcement applying to ALL versions (old-version blocking removed)
+    if (serverConfig.isGlobalMaintenanceActive() && !(isVerifiedAdmin && adminBypassMaintenance)) {
         MaintenanceModeOverlay(
             message = serverConfig.effectiveMaintenanceMessage().ifBlank {
                 tr(
@@ -862,8 +940,14 @@ private fun MainScaffoldContent(
                     "The app is currently undergoing quick maintenance. Please check back shortly."
                 )
             },
+            linkUrl = serverConfig.effectiveMaintenanceUrl().takeIf { it.isNotBlank() },
             isChecking = isRecheckingMaintenance,
             canAdminBypass = isVerifiedAdmin,
+            onOpenLink = { url ->
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+            },
             onRetry = {
                 if (!isRecheckingMaintenance && serverRepo != null) {
                     isRecheckingMaintenance = true
@@ -915,8 +999,10 @@ private fun MainScaffoldContent(
 @Composable
 private fun MaintenanceModeOverlay(
     message: String,
+    linkUrl: String?,
     isChecking: Boolean,
     canAdminBypass: Boolean,
+    onOpenLink: (String) -> Unit,
     onRetry: () -> Unit,
     onAdminBypass: () -> Unit
 ) {
@@ -980,34 +1066,112 @@ private fun MaintenanceModeOverlay(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(Modifier.height(4.dp))
+                    if (!linkUrl.isNullOrBlank()) {
+                        Surface(
+                            onClick = { onOpenLink(linkUrl) },
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    0.8.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .testTag("maintenance_link_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = tr("الرابط المرفق:", "Attached link:"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = linkUrl,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
+                                )
+                            }
+                        }
 
-                    Button(
-                        onClick = onRetry,
-                        enabled = !isChecking,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                            .testTag("maintenance_retry_button")
-                    ) {
-                        if (isChecking) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.size(8.dp))
+                        Button(
+                            onClick = { onOpenLink(linkUrl) },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("maintenance_open_link_button")
+                        ) {
                             Text(
-                                text = tr("إعادة التحقق", "Check again"),
+                                text = tr("فتح الرابط", "Open Link"),
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+
+                    if (!linkUrl.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = onRetry,
+                            enabled = !isChecking,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("maintenance_retry_button")
+                        ) {
+                            if (isChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.size(8.dp))
+                                Text(
+                                    text = tr("إعادة التحقق", "Check again"),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    } else {
+                        Button(
+                            onClick = onRetry,
+                            enabled = !isChecking,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("maintenance_retry_button")
+                        ) {
+                            if (isChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.size(8.dp))
+                                Text(
+                                    text = tr("إعادة التحقق", "Check again"),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
 
@@ -1022,161 +1186,6 @@ private fun MaintenanceModeOverlay(
                         ) {
                             Text(
                                 text = tr("دخول مؤقت (إدارة)", "Admin Preview Bypass"),
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ForceUpdateOverlay(
-    message: String,
-    updateUrl: String?,
-    isChecking: Boolean,
-    onUpdateClick: (String) -> Unit,
-    onRetry: () -> Unit
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("force_update_overlay"),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 32.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 4.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 460.dp)
-                    .border(
-                        1.dp,
-                        WarmGoldGlow.copy(alpha = 0.6f),
-                        RoundedCornerShape(28.dp)
-                    )
-            ) {
-                Column(
-                    modifier = Modifier.padding(28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = WarmGoldGlow.copy(alpha = 0.16f),
-                        modifier = Modifier.size(76.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.SystemUpdate,
-                                contentDescription = tr("يلزم تحديث التطبيق", "Update required"),
-                                tint = WarmGoldGlow,
-                                modifier = Modifier.size(38.dp)
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = tr("تحديث جديد", "New Update"),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-
-                    if (!updateUrl.isNullOrBlank()) {
-                        Surface(
-                            onClick = { onUpdateClick(updateUrl) },
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(
-                                    0.8.dp,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-                                    RoundedCornerShape(14.dp)
-                                )
-                                .testTag("force_update_visible_link_card")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = tr("رابط التحديث:", "Update link:"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = updateUrl,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
-                                )
-                            }
-                        }
-
-                        Button(
-                            onClick = { onUpdateClick(updateUrl) },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 50.dp)
-                                .testTag("force_update_now_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.SystemUpdate,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.size(8.dp))
-                            Text(
-                                text = tr("تحديث الآن", "Update Now"),
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = onRetry,
-                        enabled = !isChecking,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("force_update_retry_button")
-                    ) {
-                        if (isChecking) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.size(8.dp))
-                            Text(
-                                text = tr("إعادة التحقق", "Check again"),
                                 fontWeight = FontWeight.SemiBold
                             )
                         }

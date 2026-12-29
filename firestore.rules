@@ -327,6 +327,21 @@ service cloud.firestore {
       );
     }
 
+    function isSupportBlocked(uid) {
+      return exists(/databases/$(database)/documents/supportBlocks/$(uid));
+    }
+
+    function isValidSupportBlock(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        isValidId(userId) &&
+        data.userName is string && data.userName.size() <= 100 &&
+        data.userEmail is string && data.userEmail.size() <= 160 &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() <= 300)) &&
+        data.blockedByUid is string && data.blockedByUid == request.auth.uid &&
+        data.blockedByName is string && data.blockedByName.size() <= 100 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
     function isValidSupportMessage(data) {
       return data.senderId is string && data.senderId == request.auth.uid &&
         data.senderRole is string && data.senderRole in ['USER', 'ADMIN'] &&
@@ -414,6 +429,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
 
       allow create: if isSignedIn() &&
+        !isSupportBlocked(request.auth.uid) &&
         isValidId(threadId) &&
         incoming().keys().hasAll([
           'userId', 'userName', 'userEmail', 'lastMessage', 'lastMediaKind',
@@ -441,8 +457,9 @@ service cloud.firestore {
           (
             isSignedIn() && existing().userId == request.auth.uid &&
             (
-              // User sends a new message (strictly forbidden if conversation is CLOSED)
+              // User sends a new message (strictly forbidden if conversation is CLOSED or user is blocked from support)
               (
+                !isSupportBlocked(request.auth.uid) &&
                 existing().get('status', 'OPEN') != 'CLOSED' &&
                 (!('status' in incoming()) || incoming().status in ['OPEN', 'WAITING']) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
@@ -499,6 +516,7 @@ service cloud.firestore {
           isValidSupportMessage(incoming()) &&
           (
             (
+              !isSupportBlocked(request.auth.uid) &&
               isConversationOwner(threadId) &&
               get(/databases/$(database)/documents/supportThreads/$(threadId)).data.get('status', 'OPEN') != 'CLOSED' &&
               incoming().senderRole == 'USER'
@@ -509,6 +527,27 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isAdmin() && isValidId(threadId) && isValidId(messageId);
       }
+    }
+
+    // Support-chat-only user block list. Strictly managed by Primary Owner and Managers only.
+    // Does NOT affect any other app feature (prayer times, forum reading, settings, etc.).
+    match /supportBlocks/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create, update: if isManagerOrOwner() &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'userName', 'userEmail',
+          'blockedByUid', 'blockedByName', 'createdAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'userName', 'userEmail', 'reason',
+          'blockedByUid', 'blockedByName', 'createdAt'
+        ]) &&
+        isValidSupportBlock(incoming(), userId);
+
+      allow delete: if isManagerOrOwner() && isValidId(userId);
     }
 
     // Privacy-safe SHA-256 hash lookup for pre-approved admin emails (zero PII exposed pre-auth).

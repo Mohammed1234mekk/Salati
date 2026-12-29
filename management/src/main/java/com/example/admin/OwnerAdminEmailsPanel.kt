@@ -61,8 +61,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AdminMemberDoc
+import com.example.ui.theme.AdminBronze
+import com.example.ui.theme.ManagerSilver
 import com.example.ui.theme.SuccessJade
-import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.WarmGoldGlow
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -241,7 +242,7 @@ fun OwnerAdminEmailsPanel(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    val roleColor = if (doc.isManager()) WarmGoldGlow else VerifiedBlue
+                                    val roleColor = if (doc.isManager()) ManagerSilver else AdminBronze
                                     Surface(
                                         color = roleColor.copy(alpha = 0.16f),
                                         shape = RoundedCornerShape(50.dp)

@@ -61,7 +61,6 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.ServerConfigDoc
 import com.example.data.ServerConfigRepository
-import com.example.data.VersionComparator
 import com.example.ui.theme.SuccessJade
 import com.example.ui.theme.WarmGoldGlow
 import com.google.firebase.auth.auth
@@ -91,11 +90,8 @@ fun AdminServerPanel(
     var currentConfig by remember { mutableStateOf(ServerConfigDoc()) }
     var broadcastInput by remember { mutableStateOf("") }
     var maintenanceMsgInput by remember { mutableStateOf("") }
-    var minAppVersionInput by remember { mutableStateOf("") }
-    var minMgmtVersionInput by remember { mutableStateOf("") }
-    var forceUpdateMsgInput by remember { mutableStateOf("") }
-    var forceUpdateUrlInput by remember { mutableStateOf("") }
-    var versionFieldsInitialized by remember { mutableStateOf(false) }
+    var maintenanceUrlInput by remember { mutableStateOf("") }
+    var maintenanceFieldsInitialized by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var isPinging by remember { mutableStateOf(false) }
     var lastPingMs by remember { mutableStateOf<Long?>(null) }
@@ -111,16 +107,10 @@ fun AdminServerPanel(
                 if (broadcastInput.isBlank() && cfg.broadcastMessage.isNotBlank()) {
                     broadcastInput = cfg.broadcastMessage
                 }
-                val effMaintMsg = cfg.effectiveMaintenanceMessage()
-                if (maintenanceMsgInput.isBlank() && effMaintMsg.isNotBlank()) {
-                    maintenanceMsgInput = effMaintMsg
-                }
-                if (!versionFieldsInitialized) {
-                    minAppVersionInput = cfg.minAppVersionName
-                    minMgmtVersionInput = cfg.minManagementVersionName
-                    forceUpdateMsgInput = cfg.forceUpdateMessage
-                    forceUpdateUrlInput = cfg.forceUpdateUrl
-                    versionFieldsInitialized = true
+                if (!maintenanceFieldsInitialized) {
+                    maintenanceMsgInput = cfg.effectiveMaintenanceMessage()
+                    maintenanceUrlInput = cfg.effectiveMaintenanceUrl()
+                    maintenanceFieldsInitialized = true
                 }
             }
     }
@@ -150,11 +140,11 @@ fun AdminServerPanel(
                     broadcastMessage = nextCfg.broadcastMessage,
                     maintenanceV2Enabled = nextCfg.maintenanceV2Enabled,
                     maintenanceV2Message = nextCfg.maintenanceV2Message,
-                    minAppVersionCode = nextCfg.minAppVersionCode,
-                    minManagementVersionCode = nextCfg.minManagementVersionCode,
-                    minAppVersionName = nextCfg.minAppVersionName,
-                    minManagementVersionName = nextCfg.minManagementVersionName,
-                    forceUpdateMessage = nextCfg.forceUpdateMessage,
+                    minAppVersionCode = 0,
+                    minManagementVersionCode = 0,
+                    minAppVersionName = "",
+                    minManagementVersionName = "",
+                    forceUpdateMessage = "",
                     forceUpdateUrl = nextCfg.forceUpdateUrl
                 ).onSuccess {
                     currentConfig = nextCfg
@@ -403,12 +393,17 @@ fun AdminServerPanel(
                         )
                         HorizontalDivider()
                         ServerToggleRow(
-                            title = "وضع الصيانة (جميع الإصدارات)",
-                            subtitle = "يُفعّل وضع الصيانة لجميع إصدارات التطبيق القديمة والجديدة فوراً",
+                            title = "وضع الصيانة",
+                            subtitle = "إيقاف التطبيق مؤقتاً لجميع المستخدمين مع عرض رسالة ورابط اختياري",
                             checked = isMaintenanceOn,
                             enabled = !isSaving,
                             testTag = "server_toggle_maintenance",
                             onCheckedChange = { enabled ->
+                                val trimmedUrl = maintenanceUrlInput.trim()
+                                if (trimmedUrl.isNotEmpty() && !trimmedUrl.startsWith("https://")) {
+                                    feedbackError = "الرابط يجب أن يبدأ بـ https://"
+                                    return@ServerToggleRow
+                                }
                                 val msg = maintenanceMsgInput.trim().ifBlank {
                                     "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
                                 }
@@ -417,47 +412,87 @@ fun AdminServerPanel(
                                         isMaintenanceMode = enabled,
                                         maintenanceMessage = msg,
                                         maintenanceV2Enabled = enabled,
-                                        maintenanceV2Message = msg
+                                        maintenanceV2Message = msg,
+                                        forceUpdateUrl = trimmedUrl
                                     ),
-                                    if (enabled) "تم تفعيل وضع الصيانة لجميع الإصدارات" else "تم إيقاف وضع الصيانة وعاد التطبيق للعمل"
+                                    if (enabled) "تم تفعيل وضع الصيانة" else "تم إيقاف وضع الصيانة وعاد التطبيق للعمل"
                                 )
                             }
                         )
 
-                        if (isMaintenanceOn) {
-                            OutlinedTextField(
-                                value = maintenanceMsgInput,
-                                onValueChange = { if (it.length <= 400) maintenanceMsgInput = it },
-                                label = { Text("رسالة الصيانة") },
-                                maxLines = 3,
+                        OutlinedTextField(
+                            value = maintenanceMsgInput,
+                            onValueChange = { if (it.length <= 400) maintenanceMsgInput = it },
+                            label = { Text("الرسالة تحت وضع الصيانة") },
+                            placeholder = { Text("اكتب أي رسالة تظهر للمستخدمين أسفل «التطبيق في وضع الصيانة»...") },
+                            minLines = 2,
+                            maxLines = 4,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("server_maintenance_message_input")
+                        )
+
+                        OutlinedTextField(
+                            value = maintenanceUrlInput,
+                            onValueChange = { if (it.length <= 500) maintenanceUrlInput = it },
+                            label = { Text("رابط اختياري (HTTPS)") },
+                            placeholder = { Text("https://...") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("server_maintenance_url_input")
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    maintenanceUrlInput = ""
+                                    saveConfig(
+                                        currentConfig.copy(forceUpdateUrl = ""),
+                                        "تم مسح رابط الصيانة"
+                                    )
+                                },
+                                enabled = !isSaving && (maintenanceUrlInput.isNotBlank() || currentConfig.effectiveMaintenanceUrl().isNotBlank()),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("server_maintenance_message_input")
-                            )
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("server_clear_maintenance_url_button")
+                            ) {
+                                Text("مسح الرابط")
+                            }
                             Button(
                                 onClick = {
+                                    val trimmedUrl = maintenanceUrlInput.trim()
+                                    if (trimmedUrl.isNotEmpty() && !trimmedUrl.startsWith("https://")) {
+                                        feedbackError = "الرابط يجب أن يبدأ بـ https://"
+                                        return@Button
+                                    }
                                     val msg = maintenanceMsgInput.trim().ifBlank {
                                         "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
                                     }
                                     saveConfig(
                                         currentConfig.copy(
-                                            isMaintenanceMode = true,
                                             maintenanceMessage = msg,
-                                            maintenanceV2Enabled = true,
-                                            maintenanceV2Message = msg
+                                            maintenanceV2Message = msg,
+                                            forceUpdateUrl = trimmedUrl
                                         ),
-                                        "تم تحديث رسالة الصيانة لجميع الإصدارات"
+                                        "تم حفظ رسالة ورابط الصيانة"
                                     )
                                 },
                                 enabled = !isSaving,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .weight(1.6f)
                                     .height(48.dp)
                                     .testTag("server_save_maintenance_button")
                             ) {
-                                Text("حفظ رسالة الصيانة", fontWeight = FontWeight.Bold)
+                                Text("حفظ الرسالة والرابط", fontWeight = FontWeight.Bold)
                             }
                         }
 
@@ -582,147 +617,6 @@ fun AdminServerPanel(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
-            }
-        }
-
-        // Owner-only: Stop legacy pre-V1.0.0 builds and enforce minimum version codes
-        if (isCloudConnected && isPrimaryOwner) {
-            item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(0.9.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
-                        .testTag("server_version_control_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                            Text(
-                                text = "إيقاف الإصدارات القديمة والتحديث الإجباري",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Text(
-                            text = "اكتب أقل رقم إصدار مسموح به لكل تطبيق (مثال: 1.0.0 لمنع دخول 1.0.0(Beta) والأقدم، واتركه فارغاً لعدم القفل):",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = minAppVersionInput,
-                                onValueChange = { value ->
-                                    if (value.length <= 40) minAppVersionInput = value
-                                },
-                                label = { Text("صلاتي") },
-                                placeholder = { Text("1.0.0") },
-                                supportingText = { Text("فارغ = بدون قفل") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("server_min_app_version_input")
-                            )
-                            OutlinedTextField(
-                                value = minMgmtVersionInput,
-                                onValueChange = { value ->
-                                    if (value.length <= 40) minMgmtVersionInput = value
-                                },
-                                label = { Text("الإدارة") },
-                                placeholder = { Text("1.0.0") },
-                                supportingText = { Text("الحالي: ${BuildConfig.VERSION_NAME}") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("server_min_mgmt_version_input")
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = forceUpdateMsgInput,
-                            onValueChange = { if (it.length <= 400) forceUpdateMsgInput = it },
-                            label = { Text("رسالة التحديث الإجباري") },
-                            placeholder = { Text("مثال: يرجى التحديث إلى أحدث إصدار للمتابعة") },
-                            maxLines = 3,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("server_force_update_msg_input")
-                        )
-
-                        OutlinedTextField(
-                            value = forceUpdateUrlInput,
-                            onValueChange = { if (it.length <= 500) forceUpdateUrlInput = it },
-                            label = { Text("رابط التحديث (HTTPS، اختياري)") },
-                            placeholder = { Text("https://github.com/.../releases/latest") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("server_force_update_url_input")
-                        )
-
-                        Button(
-                            onClick = {
-                                val nextMinApp = minAppVersionInput.trim()
-                                val nextMinMgmt = minMgmtVersionInput.trim()
-                                if (!VersionComparator.isValidVersionInput(nextMinApp)) {
-                                    feedbackError = "صيغة إصدار صلاتي غير صحيحة (مثال: 1.0.0 أو 1.0.0-beta)."
-                                    return@Button
-                                }
-                                if (!VersionComparator.isValidVersionInput(nextMinMgmt)) {
-                                    feedbackError = "صيغة إصدار الإدارة غير صحيحة (مثال: 1.0.0 أو 1.0.0-beta)."
-                                    return@Button
-                                }
-                                if (nextMinMgmt.isNotEmpty()) {
-                                    val cmp = VersionComparator.compareVersions(nextMinMgmt, BuildConfig.VERSION_NAME)
-                                    if (cmp != null && cmp > 0) {
-                                        feedbackError = "لا يمكن تعيين الحد الأدنى لتطبيق الإدارة أعلى من إصدارك الحالي (${BuildConfig.VERSION_NAME}) حتى لا يُقفل جهازك."
-                                        return@Button
-                                    }
-                                }
-                                val trimmedUrl = forceUpdateUrlInput.trim()
-                                if (trimmedUrl.isNotEmpty() && !trimmedUrl.startsWith("https://")) {
-                                    feedbackError = "رابط التحديث يجب أن يبدأ بـ https://"
-                                    return@Button
-                                }
-                                saveConfig(
-                                    currentConfig.copy(
-                                        minAppVersionCode = 0,
-                                        minManagementVersionCode = 0,
-                                        minAppVersionName = nextMinApp,
-                                        minManagementVersionName = nextMinMgmt,
-                                        forceUpdateMessage = forceUpdateMsgInput.trim(),
-                                        forceUpdateUrl = trimmedUrl
-                                    ),
-                                    "تم حفظ إعدادات قفل الإصدارات القديمة برقم الإصدار"
-                                )
-                            },
-                            enabled = !isSaving,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("server_save_version_control_button")
-                        ) {
-                            Text("حفظ إعدادات الإصدارات", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
             }
         }
 

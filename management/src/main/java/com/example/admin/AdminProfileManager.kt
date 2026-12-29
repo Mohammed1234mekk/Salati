@@ -65,6 +65,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.AdminRequestDoc
 import com.example.data.SupportChatRepository
+import com.example.ui.theme.AdminBronze
+import com.example.ui.theme.ManagerSilver
+import com.example.ui.theme.OwnerGold
 import com.example.ui.theme.SuccessJade
 import com.example.ui.theme.VerifiedBlue
 import com.example.ui.theme.WarmGoldGlow
@@ -712,6 +715,11 @@ fun AdminVerifiedProfileBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val roleColor = when {
+                roleLabel.contains("مالك") -> OwnerGold
+                roleLabel.contains("مدير") -> ManagerSilver
+                else -> AdminBronze
+            }
             Icon(
                 imageVector = Icons.Filled.Verified,
                 contentDescription = "حساب إدارة",
@@ -719,12 +727,38 @@ fun AdminVerifiedProfileBar(
                 modifier = Modifier.size(18.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = profile.fullName,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = profile.fullName,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Surface(
+                        color = roleColor.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(50.dp),
+                        modifier = Modifier.border(
+                            width = 0.8.dp,
+                            color = roleColor.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(50.dp)
+                        )
+                    ) {
+                        Text(
+                            text = when {
+                                roleLabel.contains("مالك") -> "مالك"
+                                roleLabel.contains("مدير") -> "مدير"
+                                else -> "مشرف"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = roleColor,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                        )
+                    }
+                }
                 Text(
                     text = "${profile.phoneE164} · $roleLabel",
                     style = MaterialTheme.typography.labelSmall,

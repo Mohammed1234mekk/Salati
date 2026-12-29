@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -25,8 +27,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AppLanguage
 import com.example.ui.i18n.LocalAppLanguage
+import com.example.ui.theme.AdminBronze
+import com.example.ui.theme.AdminBronzeTextLight
+import com.example.ui.theme.ManagerSilver
+import com.example.ui.theme.ManagerSilverTextLight
+import com.example.ui.theme.OwnerGold
+import com.example.ui.theme.OwnerGoldTextLight
 import com.example.ui.theme.VerifiedBlue
-import com.example.ui.theme.WarmGoldGlow
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -39,15 +46,15 @@ fun adminRoleDisplayLabel(role: String?, isEnglish: Boolean): String? = when (ro
     else -> null
 }
 
-/** Accent color associated with each verified team role. */
+/** Role pill accent color: Metallic Gold (Owner), Silver (Manager), Bronze (Admin). */
 fun adminRoleAccentColor(role: String?): Color = when (role?.trim()?.uppercase()) {
-    "OWNER" -> WarmGoldGlow
-    "MANAGER" -> VerifiedBlue
-    else -> VerifiedBlue
+    "OWNER" -> OwnerGold
+    "MANAGER" -> ManagerSilver
+    else -> AdminBronze
 }
 
 /**
- * Official Instagram-style blue scalloped verification badge with a crisp white checkmark.
+ * Official blue scalloped verification badge with a crisp white checkmark.
  * Must ONLY be rendered for server-verified, active (non-suspended) Admin / Manager / Owner accounts.
  */
 @Composable
@@ -123,11 +130,21 @@ fun VerifiedAdminRoleTag(
     val lang = LocalAppLanguage.current
     val isEnglish = lang == AppLanguage.ENGLISH
     val label = adminRoleDisplayLabel(role, isEnglish) ?: adminRoleDisplayLabel("ADMIN", isEnglish)!!
-    val accent = adminRoleAccentColor(role)
-    val badgeColor = if (onDarkBubble) Color.White else accent
-    val checkColor = if (onDarkBubble) MaterialTheme.colorScheme.primary else Color.White
-    val pillBg = if (onDarkBubble) Color.White.copy(alpha = 0.22f) else accent.copy(alpha = 0.14f)
-    val pillTextColor = if (onDarkBubble) Color.White else accent
+    val normalizedRole = role?.trim()?.uppercase()
+    val accent = adminRoleAccentColor(normalizedRole)
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val pillBg = if (onDarkBubble) accent.copy(alpha = 0.28f) else accent.copy(alpha = 0.18f)
+    val pillBorder = BorderStroke(
+        width = 0.8.dp,
+        color = if (onDarkBubble) accent.copy(alpha = 0.85f) else accent.copy(alpha = 0.55f)
+    )
+    val pillTextColor = when {
+        onDarkBubble -> Color.White
+        isLightSurface && normalizedRole == "OWNER" -> OwnerGoldTextLight
+        isLightSurface && normalizedRole == "MANAGER" -> ManagerSilverTextLight
+        isLightSurface -> AdminBronzeTextLight
+        else -> accent
+    }
 
     Row(
         modifier = modifier,
@@ -136,12 +153,13 @@ fun VerifiedAdminRoleTag(
     ) {
         VerifiedAdminBadge(
             size = size,
-            badgeColor = badgeColor,
-            checkColor = checkColor,
+            badgeColor = VerifiedBlue,
+            checkColor = Color.White,
             testTag = testTag
         )
         Surface(
             color = pillBg,
+            border = pillBorder,
             shape = RoundedCornerShape(50.dp)
         ) {
             Text(

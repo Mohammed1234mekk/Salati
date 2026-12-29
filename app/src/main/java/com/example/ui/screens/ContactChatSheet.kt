@@ -46,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Lock
@@ -100,6 +101,7 @@ import com.example.auth.onGitHubSignInClicked
 import com.example.auth.onGoogleSignInClicked
 import com.example.data.ServerConfigDoc
 import com.example.data.ServerConfigRepository
+import com.example.data.SupportBlockDoc
 import com.example.data.SupportChatRepository
 import com.example.data.SupportThreadDoc
 import com.example.domain.model.AppLanguage
@@ -201,6 +203,18 @@ fun ContactChatSheet(
         conversations.firstOrNull { it.id == activeConversationId }
     }
     val isConversationClosed = activeConversation?.isClosed() == true
+    var supportBlock by remember(currentUser?.uid) { mutableStateOf<SupportBlockDoc?>(null) }
+    LaunchedEffect(currentUser?.uid, repo) {
+        val uid = currentUser?.uid
+        if (uid != null && repo != null) {
+            repo.observeUserSupportBlock(uid)
+                .catch { supportBlock = null }
+                .collect { supportBlock = it }
+        } else {
+            supportBlock = null
+        }
+    }
+    val isSupportBlocked = isCloudMode && supportBlock != null
 
     var inputText by remember { mutableStateOf("") }
     var pendingMediaPath by remember { mutableStateOf<String?>(null) }
@@ -334,7 +348,7 @@ fun ContactChatSheet(
         val media = pendingMediaPath
         val kind = pendingMediaKind
         val uid = currentUser?.uid
-        if (!isSending && !isConversationClosed && (trimmed.isNotEmpty() || media != null)) {
+        if (!isSending && !isConversationClosed && !isSupportBlocked && (trimmed.isNotEmpty() || media != null)) {
             statusError = null
             if (!isCloudMode || repo == null || uid == null) {
                 statusError = if (lang == AppLanguage.ENGLISH) {
@@ -445,6 +459,10 @@ fun ContactChatSheet(
                                 "يتطلب تسجيل الدخول للتواصل مع الدعم الفني",
                                 "Sign-in required to contact support"
                             )
+                            isSupportBlocked -> tr(
+                                "الحالة: محظور من إرسال رسائل للدعم الفني",
+                                "Status: Blocked from messaging support"
+                            )
                             isConversationClosed -> tr(
                                 "الحالة: مغلقة · يمكنك فتح محادثة جديدة",
                                 "Status: Closed · Start a new conversation"
@@ -465,7 +483,7 @@ fun ContactChatSheet(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = when {
-                            isConversationClosed -> MaterialTheme.colorScheme.error
+                            isSupportBlocked || isConversationClosed -> MaterialTheme.colorScheme.error
                             waitingForReplyHeader || isSending -> WarmGoldGlow
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
@@ -624,94 +642,10 @@ fun ContactChatSheet(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = tr("تسجيل الدخول أو إنشاء حساب", "Sign in or create account"),
+                                    text = tr("تسجيل الدخول", "Sign In"),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold
                                 )
-                            }
-                            androidx.compose.material3.OutlinedButton(
-                                onClick = {
-                                    if (!isSigningIn) {
-                                        isSigningIn = true
-                                        statusError = null
-                                        onGoogleSignInClicked(
-                                            context = context,
-                                            credentialManager = credentialManager,
-                                            scope = scope,
-                                            onAuthSuccess = { isSigningIn = false },
-                                            onAuthError = { msg ->
-                                                isSigningIn = false
-                                                statusError = msg
-                                            },
-                                            onAuthCancelled = { isSigningIn = false }
-                                        )
-                                    }
-                                },
-                                enabled = !isSigningIn,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("contact_google_signin_button")
-                            ) {
-                                if (isSigningIn) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                } else {
-                                    Text(
-                                        text = tr("المتابعة بحساب Google", "Continue with Google"),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                            androidx.compose.material3.OutlinedButton(
-                                onClick = {
-                                    if (!isSigningIn && !isGitHubSigningIn) {
-                                        isGitHubSigningIn = true
-                                        statusError = null
-                                        onGitHubSignInClicked(
-                                            context = context,
-                                            scope = scope,
-                                            isEnglish = lang == AppLanguage.ENGLISH,
-                                            onAuthSuccess = { isGitHubSigningIn = false },
-                                            onAuthError = { msg ->
-                                                isGitHubSigningIn = false
-                                                statusError = msg
-                                            },
-                                            onAuthCancelled = { isGitHubSigningIn = false }
-                                        )
-                                    }
-                                },
-                                enabled = !isSigningIn && !isGitHubSigningIn,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("contact_github_signin_button")
-                            ) {
-                                if (isGitHubSigningIn) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = GitHubLogoVector,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = tr("المتابعة بحساب GitHub", "Continue with GitHub"),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
                             }
                         }
                     }
@@ -943,7 +877,48 @@ fun ContactChatSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            if (isConversationClosed && currentUser != null && repo != null) {
+            if (isSupportBlocked) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .testTag("contact_support_blocked_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Block,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = tr(
+                                    "تم حظرك من إرسال رسائل إلى الدعم الفني فقط. باقي مميزات التطبيق تعمل بشكل طبيعي.",
+                                    "You are blocked from sending messages to support only. All other app features remain available."
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            val blockReason = supportBlock?.reason?.trim().orEmpty()
+                            if (blockReason.isNotEmpty()) {
+                                Text(
+                                    text = tr("السبب: $blockReason", "Reason: $blockReason"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (isConversationClosed && currentUser != null && repo != null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
