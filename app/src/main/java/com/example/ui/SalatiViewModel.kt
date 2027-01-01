@@ -146,15 +146,17 @@ class SalatiViewModel @JvmOverloads constructor(
 
     private val systemClockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val prefs = _preferences.value
-            val cityTz = PrayerTimeCalculator.resolveTimeZone(prefs)
-            val todayKey = PrayerTimeCalculator.todayDateKey(System.currentTimeMillis(), cityTz)
-            if (_todayLog.value.dateKey != todayKey) {
-                _todayLog.value = DailyPrayerLog(dateKey = todayKey)
+            viewModelScope.launch(Dispatchers.IO) {
+                val prefs = _preferences.value
+                val cityTz = PrayerTimeCalculator.resolveTimeZone(prefs)
+                val todayKey = PrayerTimeCalculator.todayDateKey(System.currentTimeMillis(), cityTz)
+                if (_todayLog.value.dateKey != todayKey) {
+                    _todayLog.value = DailyPrayerLog(dateKey = todayKey)
+                }
+                lastObservedDateKey = todayKey
+                refreshSchedule(prefs, _todayLog.value)
+                AlarmScheduler.scheduleAllUpcoming(appContext, prefs, _ownerOverrides.value)
             }
-            lastObservedDateKey = todayKey
-            refreshSchedule(prefs, _todayLog.value)
-            AlarmScheduler.scheduleAllUpcoming(appContext, prefs, _ownerOverrides.value)
         }
     }
 
@@ -171,20 +173,20 @@ class SalatiViewModel @JvmOverloads constructor(
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             localStore.preferencesFlow.collect { prefs ->
                 _preferences.value = prefs
                 refreshSchedule(prefs, _todayLog.value)
                 AlarmScheduler.scheduleAllUpcoming(appContext, prefs, _ownerOverrides.value)
             }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Default) {
             localStore.todayLogFlow.collect { log ->
                 _todayLog.value = log
                 refreshSchedule(_preferences.value, log)
             }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             overridesRepo?.observeOverrides()
                 ?.catch { error ->
                     val fsError = generateSequence(error) { it.cause }
@@ -201,7 +203,7 @@ class SalatiViewModel @JvmOverloads constructor(
                     AlarmScheduler.scheduleAllUpcoming(appContext, prefs, overrides)
                 }
         }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             _sebhaState.value = localStore.sebhaStateFlow.first()
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -209,7 +211,7 @@ class SalatiViewModel @JvmOverloads constructor(
             _offlineBytesUsed.value = OfflineAudioManager.totalBytesUsed(appContext)
         }
         // Continuous automatic ticker: updates countdown, local clock, and rolls over at midnight
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Default) {
             while (true) {
                 val prefs = _preferences.value
                 val cityTz = PrayerTimeCalculator.resolveTimeZone(prefs)
@@ -218,7 +220,9 @@ class SalatiViewModel @JvmOverloads constructor(
                     if (_todayLog.value.dateKey != todayKey) {
                         _todayLog.value = DailyPrayerLog(dateKey = todayKey)
                     }
-                    AlarmScheduler.scheduleAllUpcoming(appContext, prefs, _ownerOverrides.value)
+                    withContext(Dispatchers.IO) {
+                        AlarmScheduler.scheduleAllUpcoming(appContext, prefs, _ownerOverrides.value)
+                    }
                     if (_ownerOverrides.value.autoUpdateEnabled) {
                         refreshRemoteOverridesSilently()
                     }
@@ -236,7 +240,7 @@ class SalatiViewModel @JvmOverloads constructor(
 
     private fun refreshRemoteOverridesSilently() {
         val repo = overridesRepo ?: return
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             repo.fetchOverridesFromServer().onSuccess { fresh ->
                 PrayerOverridesStore.save(appContext, fresh)
                 _ownerOverrides.value = fresh
@@ -459,7 +463,9 @@ class SalatiViewModel @JvmOverloads constructor(
 
     @SuppressLint("MissingPermission")
     fun refreshGpsLocation(silent: Boolean = false) {
+        if (_isRefreshingLocation.value) return
         _isRefreshingLocation.value = true
+        lastAutoLocationMillis = System.currentTimeMillis()
         viewModelScope.launch {
             try {
                 val client = LocationServices.getFusedLocationProviderClient(appContext)
@@ -488,10 +494,16 @@ class SalatiViewModel @JvmOverloads constructor(
                     lastAutoLocationMillis = System.currentTimeMillis()
                     pushPrefsToCloudIfSignedIn()
                     if (!silent) {
-                        _statusMessage.value = "تم التحديث التلقائي حسب موقعك: ${cityName ?: "موقعي الحالي"}"
+                        _statusMessage.value = trStatus(
+                            "تم التحديث التلقائي حسب موقعك: $resolvedCity",
+                            "Location updated automatically: $resolvedCity"
+                        )
                     }
                 } else if (!silent) {
-                    _statusMessage.value = "تعذر الحصول على الموقع حالياً، اختر مدينتك يدوياً"
+                    _statusMessage.value = trStatus(
+                        "تعذر الحصول على الموقع حالياً، اختر مدينتك يدوياً",
+                        "Unable to get location right now, please choose your city manually"
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -812,8 +824,17 @@ class SalatiViewModel @JvmOverloads constructor(
             title = title,
             subtitle = trStatus("بصوت $reciterName$offlineTag", "By $reciterName$offlineTag"),
             localFile = localFile,
+            isSeekable = true,
             lang = lang
         )
+    }
+
+    fun toggleAudioPause() {
+        audioPlayer.togglePause()
+    }
+
+    fun seekAudioBy(deltaMs: Int) {
+        audioPlayer.seekBy(deltaMs)
     }
 
     fun previewMuezzinVoice(muezzinId: String) {

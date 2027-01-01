@@ -242,19 +242,12 @@ fun OwnerAdminEmailsPanel(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    val roleColor = if (doc.isManager()) ManagerSilver else AdminBronze
-                                    Surface(
-                                        color = roleColor.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(50.dp)
-                                    ) {
-                                        Text(
-                                            text = if (doc.isManager()) "مدير" else "مشرف",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = roleColor,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                        )
-                                    }
+                                    com.example.ui.components.MetallicRolePill(
+                                        label = if (doc.isManager()) "مدير" else "مشرف",
+                                        role = if (doc.isManager()) "MANAGER" else "ADMIN",
+                                        horizontalPadding = 8.dp,
+                                        verticalPadding = 2.dp
+                                    )
                                 }
                                 Text(
                                     text = doc.email,

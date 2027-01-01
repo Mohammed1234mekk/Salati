@@ -179,7 +179,10 @@ class AdminInboxActivity : ComponentActivity() {
         setContent {
             SalatiTheme(darkTheme = true, appLanguage = AppLanguage.ARABIC) {
                 var showSplash by rememberSaveable { mutableStateOf(true) }
-                Crossfade(targetState = showSplash, label = "adminSplashTransition") { inSplash ->
+                Crossfade(
+                    targetState = showSplash,
+                    label = "adminSplashTransition"
+                ) { inSplash ->
                     if (inSplash) {
                         SilentSplashScreen(
                             onFinished = { showSplash = false },
@@ -274,7 +277,7 @@ private fun AdminInboxRoot() {
             if (!alreadyVerified) {
                 isCheckingAdmin = true
             }
-            val result = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+            val result = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
                 repository.verifyAdminAccessOnServer()
             } ?: AdminAccessCheck.Error("انتهت مهلة التحقق من الخادم. تحقق من اتصال الإنترنت وأعد المحاولة.")
 
@@ -288,6 +291,14 @@ private fun AdminInboxRoot() {
                 adminAccessCheck = result
             }
             isCheckingAdmin = false
+            if (result is AdminAccessCheck.VerifiedAdmin) {
+                scope.launch {
+                    repository.syncVerifiedAdminMetadataInBackground(
+                        isPrimaryOwner = result.isPrimaryOwner,
+                        isManager = result.isManager
+                    )
+                }
+            }
         } else {
             isCheckingAdmin = false
             adminAccessCheck = null

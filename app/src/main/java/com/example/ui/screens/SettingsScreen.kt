@@ -501,27 +501,13 @@ fun SettingsScreen(
                                             normalizedRole,
                                             lang == AppLanguage.ENGLISH
                                         ) ?: tr("مشرف", "Admin")
-                                        val roleAccent = adminRoleAccentColor(normalizedRole)
-                                        val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-                                        val roleTextColor = when {
-                                            isLightSurface && normalizedRole == "OWNER" -> OwnerGoldTextLight
-                                            isLightSurface && normalizedRole == "MANAGER" -> ManagerSilverTextLight
-                                            isLightSurface -> AdminBronzeTextLight
-                                            else -> roleAccent
-                                        }
-                                        Surface(
-                                            color = roleAccent.copy(alpha = 0.16f),
-                                            shape = RoundedCornerShape(50.dp),
+                                        com.example.ui.components.MetallicRolePill(
+                                            label = tr("حساب موثّق · $roleTitle", "Verified · $roleTitle"),
+                                            role = normalizedRole,
+                                            horizontalPadding = 9.dp,
+                                            verticalPadding = 2.dp,
                                             modifier = Modifier.padding(top = 2.dp, bottom = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = tr("حساب موثّق · $roleTitle", "Verified · $roleTitle"),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = roleTextColor,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
-                                        }
+                                        )
                                     }
                                     Text(
                                         text = currentUser.email ?: "",
@@ -1229,7 +1215,7 @@ fun SettingsScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Copyright © 2026 Salati",
+                                    text = "Copyright © 2027 Salati",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2308,7 +2294,7 @@ private fun <T> OptionPickerDialog(
 
 private const val MIT_LICENSE_TEXT = """MIT License
 
-Copyright (c) 2026 Salati (mohammedemad14112012@gmail.com)
+Copyright (c) 2027 Salati (mohammedemad14112012@gmail.com)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 

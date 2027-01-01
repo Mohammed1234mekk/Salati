@@ -1079,28 +1079,35 @@ private fun AdminPresenceCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    val badgeText = when {
-                        item.isPrimaryOwner -> "المالك"
-                        item.suspended -> "موقوف"
-                        item.role == AdminMemberDoc.ROLE_MANAGER -> "مدير"
-                        else -> "مشرف"
-                    }
-                    val badgeColor = when {
-                        item.isPrimaryOwner -> OwnerGold
-                        item.suspended -> MaterialTheme.colorScheme.error
-                        item.role == AdminMemberDoc.ROLE_MANAGER -> ManagerSilver
-                        else -> AdminBronze
-                    }
-                    Surface(
-                        color = badgeColor.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(50.dp)
-                    ) {
-                        Text(
-                            text = badgeText,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = badgeColor,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    if (item.suspended) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(50.dp)
+                        ) {
+                            Text(
+                                text = "موقوف",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else {
+                        val badgeText = when {
+                            item.isPrimaryOwner -> "المالك"
+                            item.role == AdminMemberDoc.ROLE_MANAGER -> "مدير"
+                            else -> "مشرف"
+                        }
+                        val badgeRole = when {
+                            item.isPrimaryOwner -> "OWNER"
+                            item.role == AdminMemberDoc.ROLE_MANAGER -> "MANAGER"
+                            else -> "ADMIN"
+                        }
+                        com.example.ui.components.MetallicRolePill(
+                            label = badgeText,
+                            role = badgeRole,
+                            horizontalPadding = 8.dp,
+                            verticalPadding = 2.dp
                         )
                     }
                 }

@@ -201,7 +201,7 @@ service cloud.firestore {
         (!('minAppVersionName' in data) || (data.minAppVersionName is string && data.minAppVersionName.size() <= 40)) &&
         (!('minManagementVersionName' in data) || (data.minManagementVersionName is string && data.minManagementVersionName.size() <= 40)) &&
         (!('forceUpdateMessage' in data) || (data.forceUpdateMessage is string && data.forceUpdateMessage.size() <= 400)) &&
-        (!('forceUpdateUrl' in data) || isValidHttpsUrl(data.forceUpdateUrl, 500)) &&
+        (!('forceUpdateUrl' in data) || data.forceUpdateUrl == '' || isValidHttpsUrl(data.forceUpdateUrl, 500)) &&
         data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }

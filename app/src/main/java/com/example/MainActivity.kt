@@ -53,11 +53,21 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Mosque
@@ -230,16 +240,18 @@ fun SalatiAppRoot(
         }
     }
 
-    var showSplash by rememberSaveable { mutableStateOf(true) }
-
     SalatiTheme(darkTheme = isDark, appLanguage = prefs.appLanguage) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
         ) {
-            Crossfade(targetState = showSplash, label = "splashTransition") { inSplash ->
+            var showSplash by rememberSaveable { mutableStateOf(true) }
+
+            Crossfade(
+                targetState = showSplash,
+                label = "splashTransition"
+            ) { inSplash ->
                 if (inSplash) {
-                    // Strictly silent entry animation (zero audio played)
                     SilentSplashScreen(onFinished = { showSplash = false })
                 } else {
                     MainScaffoldContent(
@@ -469,16 +481,6 @@ private fun MainScaffoldContent(
         ActivityResultContracts.RequestPermission()
     ) { /* handled gracefully via Settings status */ }
 
-    val locationLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (granted) {
-            viewModel.refreshGpsLocation()
-        }
-    }
-
     val requestNotificationsIfNeeded = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -488,6 +490,22 @@ private fun MainScaffoldContent(
             if (!granted) {
                 notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+    }
+
+    var pendingAutoNotifPrompt by rememberSaveable { mutableStateOf(false) }
+
+    val locationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            viewModel.refreshGpsLocation(silent = false)
+        }
+        if (pendingAutoNotifPrompt) {
+            pendingAutoNotifPrompt = false
+            requestNotificationsIfNeeded()
         }
     }
 
@@ -501,7 +519,7 @@ private fun MainScaffoldContent(
             Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
         if (fineOk || coarseOk) {
-            viewModel.refreshGpsLocation()
+            viewModel.refreshGpsLocation(silent = false)
         } else {
             locationLauncher.launch(
                 arrayOf(
@@ -527,17 +545,33 @@ private fun MainScaffoldContent(
         com.example.receiver.PrayerReminderReceiver.ensureChannel(context)
     }
 
-    // Smoothly request POST_NOTIFICATIONS once after splash on Android 13+ so closed-app Adhan alerts work out of the box
-    var promptedNotifOnce by rememberSaveable { mutableStateOf(false) }
+    // Automatically request location permission right when entering the app and update location automatically.
+    // Chain POST_NOTIFICATIONS sequentially after the location prompt so Android doesn't drop either dialog.
+    var promptedStartupPermsOnce by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        if (!promptedNotifOnce && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            promptedNotifOnce = true
-            val granted = ContextCompat.checkSelfPermission(
+        if (!promptedStartupPermsOnce) {
+            promptedStartupPermsOnce = true
+            val fineOk = ContextCompat.checkSelfPermission(
                 context,
-                Manifest.permission.POST_NOTIFICATIONS
+                Manifest.permission.ACCESS_FINE_LOCATION
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            val coarseOk = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            if (fineOk || coarseOk) {
+                if (prefs.autoLocationEnabled) {
+                    viewModel.refreshGpsLocation(silent = true)
+                }
+                requestNotificationsIfNeeded()
+            } else {
+                pendingAutoNotifPrompt = true
+                locationLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
             }
         }
     }
@@ -688,6 +722,8 @@ private fun MainScaffoldContent(
                     ) {
                         MiniAudioBar(
                             audioState = audioState,
+                            onTogglePause = viewModel::toggleAudioPause,
+                            onSeekBy = viewModel::seekAudioBy,
                             onStop = viewModel::stopAudio
                         )
                         NavigationBar(
@@ -753,6 +789,8 @@ private fun MainScaffoldContent(
                     if (useRail) {
                         MiniAudioBar(
                             audioState = audioState,
+                            onTogglePause = viewModel::toggleAudioPause,
+                            onSeekBy = viewModel::seekAudioBy,
                             onStop = viewModel::stopAudio
                         )
                     }
@@ -1199,72 +1237,198 @@ private fun MaintenanceModeOverlay(
 @Composable
 private fun MiniAudioBar(
     audioState: com.example.service.AudioPlaybackState,
+    onTogglePause: () -> Unit,
+    onSeekBy: (Int) -> Unit,
     onStop: () -> Unit
 ) {
     AnimatedVisibility(
         visible = audioState.activeKey != null && audioState.errorMessage == null &&
-            (audioState.isPlaying || audioState.isBuffering),
+            (audioState.isPlaying || audioState.isPaused || audioState.isBuffering),
         enter = fadeIn(),
         exit = fadeOut()
     ) {
+        val showSeekControls = audioState.isSeekable
+        val hasDuration = audioState.durationMs > 0
+        val progress = if (hasDuration) {
+            (audioState.positionMs.toFloat() / audioState.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
         Surface(
             color = MaterialTheme.colorScheme.primaryContainer,
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
             tonalElevation = 4.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("mini_audio_bar")
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(modifier = Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                    if (audioState.isBuffering) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (showSeekControls && hasDuration) {
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = if (showSeekControls) 2.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                        if (audioState.isBuffering) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 10.dp)
+                    ) {
+                        Text(
+                            text = audioState.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1
                         )
-                    } else {
+                        Text(
+                            text = when {
+                                audioState.isBuffering -> tr("جارٍ التحميل...", "Loading...")
+                                showSeekControls && hasDuration ->
+                                    "${audioState.subtitle} · ${formatAudioTime(audioState.positionMs)} / ${formatAudioTime(audioState.durationMs)}"
+                                audioState.isPaused -> tr("${audioState.subtitle} · متوقف مؤقتاً", "${audioState.subtitle} · Paused")
+                                else -> audioState.subtitle
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(
+                        onClick = onStop,
+                        modifier = Modifier.testTag("mini_audio_stop_button")
+                    ) {
                         Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                            imageVector = if (showSeekControls) Icons.Filled.Close else Icons.Filled.Stop,
+                            contentDescription = tr(stringResource(R.string.cd_stop), "Stop"),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                 }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 10.dp)
-                ) {
-                    Text(
-                        text = audioState.title,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = if (audioState.isBuffering) tr("جارٍ التحميل...", "Loading...") else audioState.subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
-                        maxLines = 1
-                    )
-                }
-                IconButton(
-                    onClick = onStop,
-                    modifier = Modifier.testTag("mini_audio_stop_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Stop,
-                        contentDescription = tr(stringResource(R.string.cd_stop), "Stop"),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+
+                if (showSeekControls) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = { onSeekBy(-10_000) },
+                                enabled = !audioState.isBuffering,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("mini_audio_rewind_10_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Replay10,
+                                    contentDescription = tr("ترجيع 10 ثوانٍ", "Rewind 10 seconds"),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(Modifier.size(4.dp))
+                                Text(
+                                    text = tr("-10ث", "-10s"),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !audioState.isBuffering, onClick = onTogglePause)
+                                    .testTag("mini_audio_play_pause_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    when {
+                                        audioState.isBuffering -> CircularProgressIndicator(
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        audioState.isPlaying -> Icon(
+                                            imageVector = Icons.Filled.Pause,
+                                            contentDescription = tr(stringResource(R.string.cd_pause), "Pause"),
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                        else -> Icon(
+                                            imageVector = Icons.Filled.PlayArrow,
+                                            contentDescription = tr(stringResource(R.string.cd_play), "Play"),
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            TextButton(
+                                onClick = { onSeekBy(10_000) },
+                                enabled = !audioState.isBuffering,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("mini_audio_forward_10_button")
+                            ) {
+                                Text(
+                                    text = tr("+10ث", "+10s"),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(Modifier.size(4.dp))
+                                Icon(
+                                    imageVector = Icons.Filled.Forward10,
+                                    contentDescription = tr("تقديم 10 ثوانٍ", "Forward 10 seconds"),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
                 }
             }
         }
+    }
+}
+
+private fun formatAudioTime(ms: Int): String {
+    val totalSec = ms.coerceAtLeast(0) / 1000
+    val hours = totalSec / 3600
+    val minutes = (totalSec % 3600) / 60
+    val seconds = totalSec % 60
+    return if (hours > 0) {
+        String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
     }
 }

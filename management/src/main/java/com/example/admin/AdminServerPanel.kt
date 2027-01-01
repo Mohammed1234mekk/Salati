@@ -400,20 +400,19 @@ fun AdminServerPanel(
                             testTag = "server_toggle_maintenance",
                             onCheckedChange = { enabled ->
                                 val trimmedUrl = maintenanceUrlInput.trim()
-                                if (trimmedUrl.isNotEmpty() && !trimmedUrl.startsWith("https://")) {
-                                    feedbackError = "الرابط يجب أن يبدأ بـ https://"
-                                    return@ServerToggleRow
+                                val validUrlOrEmpty = if (trimmedUrl.matches(Regex("^https://[^\\s]+\\.[^\\s]+$"))) {
+                                    trimmedUrl
+                                } else {
+                                    ""
                                 }
-                                val msg = maintenanceMsgInput.trim().ifBlank {
-                                    "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
-                                }
+                                val msg = maintenanceMsgInput.trim()
                                 saveConfig(
                                     currentConfig.copy(
                                         isMaintenanceMode = enabled,
                                         maintenanceMessage = msg,
                                         maintenanceV2Enabled = enabled,
                                         maintenanceV2Message = msg,
-                                        forceUpdateUrl = trimmedUrl
+                                        forceUpdateUrl = if (enabled) validUrlOrEmpty else currentConfig.effectiveMaintenanceUrl()
                                     ),
                                     if (enabled) "تم تفعيل وضع الصيانة" else "تم إيقاف وضع الصيانة وعاد التطبيق للعمل"
                                 )
@@ -469,20 +468,18 @@ fun AdminServerPanel(
                             Button(
                                 onClick = {
                                     val trimmedUrl = maintenanceUrlInput.trim()
-                                    if (trimmedUrl.isNotEmpty() && !trimmedUrl.startsWith("https://")) {
-                                        feedbackError = "الرابط يجب أن يبدأ بـ https://"
+                                    if (trimmedUrl.isNotEmpty() && !trimmedUrl.matches(Regex("^https://[^\\s]+\\.[^\\s]+$"))) {
+                                        feedbackError = "أدخل رابطاً صحيحاً يبدأ بـ https:// (مثل https://example.com) أو اتركه فارغاً"
                                         return@Button
                                     }
-                                    val msg = maintenanceMsgInput.trim().ifBlank {
-                                        "التطبيق قيد تحديث سريع الآن، سنعود خلال لحظات."
-                                    }
+                                    val msg = maintenanceMsgInput.trim()
                                     saveConfig(
                                         currentConfig.copy(
                                             maintenanceMessage = msg,
                                             maintenanceV2Message = msg,
                                             forceUpdateUrl = trimmedUrl
                                         ),
-                                        "تم حفظ رسالة ورابط الصيانة"
+                                        "تم حفظ إعدادات الصيانة"
                                     )
                                 },
                                 enabled = !isSaving,

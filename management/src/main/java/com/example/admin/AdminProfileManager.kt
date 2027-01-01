@@ -715,10 +715,15 @@ fun AdminVerifiedProfileBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val roleColor = when {
-                roleLabel.contains("مالك") -> OwnerGold
-                roleLabel.contains("مدير") -> ManagerSilver
-                else -> AdminBronze
+            val roleCode = when {
+                roleLabel.contains("مالك") -> "OWNER"
+                roleLabel.contains("مدير") -> "MANAGER"
+                else -> "ADMIN"
+            }
+            val roleShortLabel = when (roleCode) {
+                "OWNER" -> "مالك"
+                "MANAGER" -> "مدير"
+                else -> "مشرف"
             }
             Icon(
                 imageVector = Icons.Filled.Verified,
@@ -737,27 +742,12 @@ fun AdminVerifiedProfileBar(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Surface(
-                        color = roleColor.copy(alpha = 0.18f),
-                        shape = RoundedCornerShape(50.dp),
-                        modifier = Modifier.border(
-                            width = 0.8.dp,
-                            color = roleColor.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(50.dp)
-                        )
-                    ) {
-                        Text(
-                            text = when {
-                                roleLabel.contains("مالك") -> "مالك"
-                                roleLabel.contains("مدير") -> "مدير"
-                                else -> "مشرف"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = roleColor,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
-                        )
-                    }
+                    com.example.ui.components.MetallicRolePill(
+                        label = roleShortLabel,
+                        role = roleCode,
+                        horizontalPadding = 8.dp,
+                        verticalPadding = 1.dp
+                    )
                 }
                 Text(
                     text = "${profile.phoneE164} · $roleLabel",

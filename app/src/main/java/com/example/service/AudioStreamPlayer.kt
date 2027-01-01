@@ -15,9 +15,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -30,8 +32,12 @@ data class AudioPlaybackState(
     val title: String = "",
     val subtitle: String = "",
     val isPlaying: Boolean = false,
+    val isPaused: Boolean = false,
     val isBuffering: Boolean = false,
     val isOffline: Boolean = false,
+    val isSeekable: Boolean = false,
+    val positionMs: Int = 0,
+    val durationMs: Int = 0,
     val errorMessage: String? = null
 )
 
@@ -41,6 +47,7 @@ class AudioStreamPlayer(private val appContext: Context? = null) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var bufferingTimeoutRunnable: Runnable? = null
     private var prepareJob: Job? = null
+    private var progressJob: Job? = null
     private val playerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _state = MutableStateFlow(AudioPlaybackState())
@@ -53,26 +60,12 @@ class AudioStreamPlayer(private val appContext: Context? = null) {
         subtitle: String,
         localFile: File? = null,
         rawResId: Int? = null,
+        isSeekable: Boolean = false,
         lang: AppLanguage = AppLanguage.ARABIC
     ) {
         val current = _state.value
         if (current.activeKey == key && !current.isBuffering && current.errorMessage == null) {
-            val mp = mediaPlayer
-            if (mp != null) {
-                try {
-                    if (mp.isPlaying) {
-                        mp.pause()
-                        abandonFocus()
-                        _state.value = current.copy(isPlaying = false)
-                    } else {
-                        requestFocus()
-                        mp.start()
-                        _state.value = current.copy(isPlaying = true)
-                    }
-                    return
-                } catch (_: Exception) {
-                }
-            }
+            if (togglePause()) return
         }
 
         stop()
@@ -86,8 +79,12 @@ class AudioStreamPlayer(private val appContext: Context? = null) {
             title = title,
             subtitle = subtitle,
             isPlaying = false,
+            isPaused = false,
             isBuffering = !isInstant,
             isOffline = isInstant,
+            isSeekable = isSeekable,
+            positionMs = 0,
+            durationMs = 0,
             errorMessage = null
         )
 
@@ -103,6 +100,7 @@ class AudioStreamPlayer(private val appContext: Context? = null) {
                     activeKey = key,
                     title = title,
                     subtitle = subtitle,
+                    isSeekable = isSeekable,
                     errorMessage = if (isEn) {
                         "Unable to reach audio stream. Please try downloading it from Settings."
                     } else {
@@ -120,9 +118,91 @@ class AudioStreamPlayer(private val appContext: Context? = null) {
                 localFile = if (useLocal) localFile else null,
                 rawResId = if (useRaw) rawResId else null,
                 isInstant = isInstant,
+                isSeekable = isSeekable,
                 isEn = isEn
             )
         }
+    }
+
+    fun togglePause(): Boolean {
+        val current = _state.value
+        val mp = mediaPlayer ?: return false
+        if (current.isBuffering || current.errorMessage != null) return false
+        return try {
+            if (mp.isPlaying) {
+                mp.pause()
+                stopProgressUpdates()
+                abandonFocus()
+                val pos = runCatching { mp.currentPosition }.getOrDefault(current.positionMs)
+                _state.value = current.copy(
+                    isPlaying = false,
+                    isPaused = true,
+                    positionMs = pos.coerceAtLeast(0)
+                )
+            } else {
+                requestFocus()
+                mp.start()
+                val dur = runCatching { mp.duration }.getOrDefault(current.durationMs)
+                val pos = runCatching { mp.currentPosition }.getOrDefault(current.positionMs)
+                _state.value = current.copy(
+                    isPlaying = true,
+                    isPaused = false,
+                    positionMs = pos.coerceAtLeast(0),
+                    durationMs = dur.coerceAtLeast(0)
+                )
+                startProgressUpdates()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "togglePause failed", e)
+            false
+        }
+    }
+
+    fun seekBy(deltaMs: Int) {
+        val current = _state.value
+        val mp = mediaPlayer ?: return
+        if (current.isBuffering || current.errorMessage != null) return
+        try {
+            val nowPos = mp.currentPosition.coerceAtLeast(0)
+            val duration = mp.duration.coerceAtLeast(0)
+            val rawTarget = nowPos + deltaMs
+            val target = if (duration > 0) {
+                rawTarget.coerceIn(0, (duration - 250).coerceAtLeast(0))
+            } else {
+                rawTarget.coerceAtLeast(0)
+            }
+            mp.seekTo(target)
+            _state.value = current.copy(
+                positionMs = target,
+                durationMs = if (duration > 0) duration else current.durationMs
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "seekBy($deltaMs) failed", e)
+        }
+    }
+
+    private fun startProgressUpdates() {
+        stopProgressUpdates()
+        progressJob = playerScope.launch {
+            while (isActive) {
+                val mp = mediaPlayer ?: break
+                val isPlayingNow = runCatching { mp.isPlaying }.getOrDefault(false)
+                if (!isPlayingNow) break
+                val pos = runCatching { mp.currentPosition }.getOrDefault(0).coerceAtLeast(0)
+                val dur = runCatching { mp.duration }.getOrDefault(0).coerceAtLeast(0)
+                _state.value = _state.value.copy(
+                    positionMs = pos,
+                    durationMs = if (dur > 0) dur else _state.value.durationMs
+                )
+                delay(500L)
+            }
+        }
+    }
+
+    private fun stopProgressUpdates() {
+        progressJob?.cancel()
+        progressJob = null
     }
 
     private fun startMediaPlayer(
@@ -133,6 +213,7 @@ class AudioStreamPlayer(private val appContext: Context? = null) {
         localFile: File?,
         rawResId: Int?,
         isInstant: Boolean,
+        isSeekable: Boolean,
         isEn: Boolean
     ) {
         requestFocus()
@@ -166,27 +247,46 @@ class AudioStreamPlayer(private val appContext: Context? = null) {
 
                 setOnPreparedListener { mp ->
                     cancelWatchdog()
+                    val dur = runCatching { mp.duration }.getOrDefault(0).coerceAtLeast(0)
                     mp.start()
                     _state.value = _state.value.copy(
                         isPlaying = true,
+                        isPaused = false,
                         isBuffering = false,
+                        isSeekable = isSeekable,
+                        positionMs = 0,
+                        durationMs = dur,
                         errorMessage = null
+                    )
+                    startProgressUpdates()
+                }
+                setOnSeekCompleteListener { mp ->
+                    val pos = runCatching { mp.currentPosition }.getOrDefault(_state.value.positionMs)
+                    val dur = runCatching { mp.duration }.getOrDefault(_state.value.durationMs)
+                    _state.value = _state.value.copy(
+                        positionMs = pos.coerceAtLeast(0),
+                        durationMs = if (dur > 0) dur else _state.value.durationMs
                     )
                 }
                 setOnCompletionListener {
                     cancelWatchdog()
+                    stopProgressUpdates()
                     abandonFocus()
                     _state.value = _state.value.copy(
                         isPlaying = false,
-                        isBuffering = false
+                        isPaused = false,
+                        isBuffering = false,
+                        positionMs = 0
                     )
                 }
                 setOnErrorListener { _, what, extra ->
                     cancelWatchdog()
+                    stopProgressUpdates()
                     abandonFocus()
                     Log.w(TAG, "Error $what/$extra playing $finalUrl")
                     _state.value = _state.value.copy(
                         isPlaying = false,
+                        isPaused = false,
                         isBuffering = false,
                         errorMessage = if (isEn) {
                             "Unable to play audio. Check your connection or download it from Settings."
@@ -210,7 +310,9 @@ class AudioStreamPlayer(private val appContext: Context? = null) {
                             title = title,
                             subtitle = subtitle,
                             isPlaying = false,
+                            isPaused = false,
                             isBuffering = false,
+                            isSeekable = isSeekable,
                             errorMessage = if (isEn) {
                                 "Audio timed out. Try downloading it in Settings for offline playback."
                             } else {
@@ -224,10 +326,12 @@ class AudioStreamPlayer(private val appContext: Context? = null) {
             }
         } catch (e: Exception) {
             cancelWatchdog()
+            stopProgressUpdates()
             abandonFocus()
             Log.e(TAG, "Failed to start audio", e)
             _state.value = _state.value.copy(
                 isPlaying = false,
+                isPaused = false,
                 isBuffering = false,
                 errorMessage = if (isEn) "Unable to start audio right now" else "تعذر بدء تشغيل الصوت حالياً"
             )
@@ -287,7 +391,11 @@ class AudioStreamPlayer(private val appContext: Context? = null) {
                             runCatching {
                                 if (mediaPlayer?.isPlaying == true) {
                                     mediaPlayer?.pause()
-                                    _state.value = _state.value.copy(isPlaying = false)
+                                    stopProgressUpdates()
+                                    _state.value = _state.value.copy(
+                                        isPlaying = false,
+                                        isPaused = true
+                                    )
                                 }
                             }
                         }
@@ -326,6 +434,7 @@ class AudioStreamPlayer(private val appContext: Context? = null) {
     fun stop() {
         prepareJob?.cancel()
         prepareJob = null
+        stopProgressUpdates()
         cancelWatchdog()
         abandonFocus()
         mediaPlayer?.let {

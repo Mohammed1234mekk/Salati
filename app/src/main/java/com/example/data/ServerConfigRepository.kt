@@ -152,7 +152,7 @@ class ServerConfigRepository(
                 ?: throw IllegalStateException("تسجيل دخول المشرف مطلوب للتحكم في السيرفر")
 
             val trimmedUrl = forceUpdateUrl.trim().take(500)
-            val safeUrl = if (trimmedUrl.startsWith("https://")) trimmedUrl else ""
+            val safeUrl = if (trimmedUrl.matches(Regex("^https://[^\\s]+\\.[^\\s]+$"))) trimmedUrl else ""
 
             val payload = mapOf(
                 "isMaintenanceMode" to isMaintenanceMode,

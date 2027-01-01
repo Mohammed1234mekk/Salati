@@ -14,8 +14,8 @@ android {
     applicationId = "com.salati.management"
     minSdk = 24
     targetSdk = 37
-    versionCode = 4
-    versionName = "V1.1.1"
+    versionCode = 5
+    versionName = "V1.1.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

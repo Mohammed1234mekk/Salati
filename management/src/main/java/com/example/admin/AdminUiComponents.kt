@@ -437,19 +437,12 @@ fun AdminsManagerDialog(
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.weight(1f, fill = false)
                                                     )
-                                                    val rColor = if (admin.isManager) ManagerSilver else AdminBronze
-                                                    Surface(
-                                                        color = rColor.copy(alpha = 0.16f),
-                                                        shape = RoundedCornerShape(50.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = if (admin.isManager) "مدير" else "مشرف",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = rColor,
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                        )
-                                                    }
+                                                    com.example.ui.components.MetallicRolePill(
+                                                        label = if (admin.isManager) "مدير" else "مشرف",
+                                                        role = if (admin.isManager) "MANAGER" else "ADMIN",
+                                                        horizontalPadding = 8.dp,
+                                                        verticalPadding = 2.dp
+                                                    )
                                                 }
                                                 Text(
                                                     text = admin.email,

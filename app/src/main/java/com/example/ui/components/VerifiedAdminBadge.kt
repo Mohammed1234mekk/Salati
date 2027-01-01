@@ -1,18 +1,30 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -116,7 +128,139 @@ fun VerifiedAdminBadge(
 }
 
 /**
- * Displays the verified scalloped checkmark together with the account's role pill
+ * Gleaming animated metallic role pill for verified team members:
+ * Gold (OWNER / مالك), Silver (MANAGER / مدير), Bronze (ADMIN / مشرف).
+ */
+@Composable
+fun MetallicRolePill(
+    label: String,
+    role: String?,
+    modifier: Modifier = Modifier,
+    onDarkBubble: Boolean = false,
+    horizontalPadding: Dp = 7.dp,
+    verticalPadding: Dp = 2.dp
+) {
+    val normalizedRole = role?.trim()?.uppercase()
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+
+    val (darkEdge, midMetal, brightHighlight, brightText) = when (normalizedRole) {
+        "OWNER" -> Quad(
+            Color(0xFFB38714),
+            OwnerGold,
+            Color(0xFFFFF4B8),
+            Color(0xFFFFEFA8)
+        )
+        "MANAGER" -> Quad(
+            Color(0xFF7B8794),
+            ManagerSilver,
+            Color(0xFFF6F9FC),
+            Color(0xFFFFFFFF)
+        )
+        else -> Quad(
+            Color(0xFF8C4E19),
+            AdminBronze,
+            Color(0xFFF7CCA0),
+            Color(0xFFFFD8B0)
+        )
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "metallicRoleShimmer")
+    val shimmerProgress by infiniteTransition.animateFloat(
+        initialValue = -0.7f,
+        targetValue = 1.7f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2300, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmerProgress"
+    )
+
+    val shape = RoundedCornerShape(50.dp)
+    val bgBrush = if (onDarkBubble) {
+        Brush.horizontalGradient(
+            listOf(
+                darkEdge.copy(alpha = 0.44f),
+                midMetal.copy(alpha = 0.38f),
+                darkEdge.copy(alpha = 0.46f)
+            )
+        )
+    } else if (isLightSurface) {
+        Brush.horizontalGradient(
+            listOf(
+                darkEdge.copy(alpha = 0.24f),
+                brightHighlight.copy(alpha = 0.50f),
+                midMetal.copy(alpha = 0.28f)
+            )
+        )
+    } else {
+        Brush.horizontalGradient(
+            listOf(
+                darkEdge.copy(alpha = 0.34f),
+                midMetal.copy(alpha = 0.26f),
+                darkEdge.copy(alpha = 0.36f)
+            )
+        )
+    }
+
+    val borderBrush = Brush.linearGradient(
+        listOf(
+            darkEdge.copy(alpha = if (onDarkBubble) 0.9f else 0.72f),
+            brightHighlight.copy(alpha = if (onDarkBubble) 1f else 0.95f),
+            midMetal.copy(alpha = if (onDarkBubble) 0.95f else 0.80f),
+            darkEdge.copy(alpha = if (onDarkBubble) 0.85f else 0.65f)
+        )
+    )
+
+    val pillTextColor = when {
+        onDarkBubble -> Color.White
+        isLightSurface && normalizedRole == "OWNER" -> OwnerGoldTextLight
+        isLightSurface && normalizedRole == "MANAGER" -> ManagerSilverTextLight
+        isLightSurface -> AdminBronzeTextLight
+        else -> brightText
+    }
+
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(bgBrush, shape)
+            .drawWithContent {
+                drawContent()
+                val w = size.width
+                val h = size.height
+                val beamWidth = (w * 0.48f).coerceAtLeast(24f)
+                val startX = shimmerProgress * w - beamWidth
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            brightHighlight.copy(alpha = if (isLightSurface) 0.52f else 0.38f),
+                            Color.White.copy(alpha = if (onDarkBubble) 0.52f else 0.44f),
+                            brightHighlight.copy(alpha = if (isLightSurface) 0.40f else 0.28f),
+                            Color.Transparent
+                        ),
+                        start = Offset(startX, 0f),
+                        end = Offset(startX + beamWidth, h)
+                    )
+                )
+            }
+            .border(width = 1.dp, brush = borderBrush, shape = shape)
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = pillTextColor,
+            maxLines = 1
+        )
+    }
+}
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+/**
+ * Displays the verified scalloped checkmark together with the account's shimmering metallic role pill
  * (مالك / مدير / مشرف). Use [onDarkBubble] = true when placed on primary/colored chat bubbles.
  */
 @Composable
@@ -131,20 +275,6 @@ fun VerifiedAdminRoleTag(
     val isEnglish = lang == AppLanguage.ENGLISH
     val label = adminRoleDisplayLabel(role, isEnglish) ?: adminRoleDisplayLabel("ADMIN", isEnglish)!!
     val normalizedRole = role?.trim()?.uppercase()
-    val accent = adminRoleAccentColor(normalizedRole)
-    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
-    val pillBg = if (onDarkBubble) accent.copy(alpha = 0.28f) else accent.copy(alpha = 0.18f)
-    val pillBorder = BorderStroke(
-        width = 0.8.dp,
-        color = if (onDarkBubble) accent.copy(alpha = 0.85f) else accent.copy(alpha = 0.55f)
-    )
-    val pillTextColor = when {
-        onDarkBubble -> Color.White
-        isLightSurface && normalizedRole == "OWNER" -> OwnerGoldTextLight
-        isLightSurface && normalizedRole == "MANAGER" -> ManagerSilverTextLight
-        isLightSurface -> AdminBronzeTextLight
-        else -> accent
-    }
 
     Row(
         modifier = modifier,
@@ -157,19 +287,13 @@ fun VerifiedAdminRoleTag(
             checkColor = Color.White,
             testTag = testTag
         )
-        Surface(
-            color = pillBg,
-            border = pillBorder,
-            shape = RoundedCornerShape(50.dp)
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = pillTextColor,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-            )
-        }
+        MetallicRolePill(
+            label = label,
+            role = normalizedRole,
+            onDarkBubble = onDarkBubble,
+            horizontalPadding = 7.dp,
+            verticalPadding = 1.dp
+        )
     }
 }
 

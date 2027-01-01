@@ -697,21 +697,31 @@ class SupportChatRepository(
     suspend fun verifyAdminAccessOnServer(): AdminAccessCheck {
         val user = auth.currentUser ?: return AdminAccessCheck.NotAuthorized
         return try {
-            user.reload().await()
-            val refreshedUser = auth.currentUser ?: return AdminAccessCheck.NotAuthorized
-            val tokenResult = refreshedUser.getIdToken(true).await()
-            val claims = tokenResult.claims
+            val cachedToken = runCatching { user.getIdToken(false).await() }.getOrNull()
+            var claims = cachedToken?.claims.orEmpty()
+            var hasOwnerClaim = claims["owner"] == true
+            var hasAdminClaim = claims["admin"] == true || claims["role"] == "admin"
+            var isEmailVerified = user.isEmailVerified
 
-            val hasOwnerClaim = claims["owner"] == true
-            val hasAdminClaim = claims["admin"] == true || claims["role"] == "admin"
-            val email = refreshedUser.email?.trim()?.lowercase().orEmpty()
-            val isVerifiedOwnerEmail = refreshedUser.isEmailVerified && email == PRIMARY_OWNER_EMAIL.lowercase()
-
-            if (!hasOwnerClaim && !hasAdminClaim && !refreshedUser.isEmailVerified) {
-                return AdminAccessCheck.EmailVerificationRequired
+            // Only perform extra server reload + forced token refresh if not yet verified or missing claims
+            if (!hasOwnerClaim && !hasAdminClaim && !isEmailVerified) {
+                user.reload().await()
+                val refreshedUser = auth.currentUser ?: return AdminAccessCheck.NotAuthorized
+                val freshToken = runCatching { refreshedUser.getIdToken(true).await() }.getOrNull()
+                claims = freshToken?.claims.orEmpty()
+                hasOwnerClaim = claims["owner"] == true
+                hasAdminClaim = claims["admin"] == true || claims["role"] == "admin"
+                isEmailVerified = refreshedUser.isEmailVerified
+                if (!hasOwnerClaim && !hasAdminClaim && !isEmailVerified) {
+                    return AdminAccessCheck.EmailVerificationRequired
+                }
             }
 
-            // Probe admin-only collection on the server (rules reject any non-admin)
+            val currentUser = auth.currentUser ?: return AdminAccessCheck.NotAuthorized
+            val email = currentUser.email?.trim()?.lowercase().orEmpty()
+            val isVerifiedOwnerEmail = isEmailVerified && email == PRIMARY_OWNER_EMAIL.lowercase()
+
+            // Authoritative probe against admin-only collection on the server (rules reject any non-admin)
             val canReadThreadsOnServer = try {
                 db.collection("supportThreads").limit(1).get(Source.SERVER).await()
                 true
@@ -728,7 +738,7 @@ class SupportChatRepository(
                         db.collection("admins").document(email).get(Source.SERVER).await()
                     } else null
                     val ownReqDoc = db.collection("adminRequests")
-                        .document(refreshedUser.uid).get(Source.SERVER).await()
+                        .document(currentUser.uid).get(Source.SERVER).await()
                     ownAdminDoc?.getBoolean("suspended") == true ||
                         ownReqDoc.getString("status") == "SUSPENDED"
                 } catch (_: Exception) {
@@ -743,7 +753,7 @@ class SupportChatRepository(
                 false
             } else if (hasManagerClaim) {
                 true
-            } else if (refreshedUser.isEmailVerified && email.isNotBlank()) {
+            } else if (isEmailVerified && email.isNotBlank()) {
                 try {
                     val ownDoc = db.collection("admins").document(email).get(Source.SERVER).await()
                     ownDoc.exists() &&
@@ -758,18 +768,6 @@ class SupportChatRepository(
                 false
             }
 
-            if (!isOwnerOnServer && email.isNotBlank() && email != PRIMARY_OWNER_EMAIL.lowercase()) {
-                runCatching { recordSelfAdminActivation(refreshedUser.uid, email) }
-            }
-
-            // Ensure server-issued custom claims (`owner`/`admin`/`manager`/`role`) are populated for Firebase Storage rules
-            if ((isOwnerOnServer && !hasOwnerClaim) ||
-                (isManagerOnServer && !hasManagerClaim) ||
-                (!isOwnerOnServer && !isManagerOnServer && !hasAdminClaim)
-            ) {
-                runCatching { trySyncAdminCustomClaims() }
-            }
-
             AdminAccessCheck.VerifiedAdmin(
                 isPrimaryOwner = isOwnerOnServer,
                 isManager = isManagerOnServer
@@ -780,6 +778,28 @@ class SupportChatRepository(
             AdminAccessCheck.Error(
                 e.localizedMessage ?: "تعذّر التحقق من صلاحيات الإدارة من الخادم."
             )
+        }
+    }
+
+    /** Runs non-blocking activation metadata and custom-claim sync after entry succeeds. */
+    suspend fun syncVerifiedAdminMetadataInBackground(
+        isPrimaryOwner: Boolean,
+        isManager: Boolean
+    ) {
+        val user = auth.currentUser ?: return
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        if (!isPrimaryOwner && email.isNotBlank() && email != PRIMARY_OWNER_EMAIL.lowercase()) {
+            runCatching { recordSelfAdminActivation(user.uid, email) }
+        }
+        val claims = runCatching { user.getIdToken(false).await().claims }.getOrNull().orEmpty()
+        val hasOwnerClaim = claims["owner"] == true
+        val hasManagerClaim = claims["role"] == "manager" || claims["manager"] == true
+        val hasAdminClaim = claims["admin"] == true || claims["role"] == "admin"
+        if ((isPrimaryOwner && !hasOwnerClaim) ||
+            (isManager && !hasManagerClaim) ||
+            (!isPrimaryOwner && !isManager && !hasAdminClaim)
+        ) {
+            runCatching { trySyncAdminCustomClaims() }
         }
     }
 
